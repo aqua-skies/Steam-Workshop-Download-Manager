@@ -1,6 +1,7 @@
 # SWDM 2.0 架构规格书（Architecture Specification）
 
 > 版次：v1.0 · 2026-10-02 · 维护：arch-20（架构/稳定性域 owner）
+> 【状态标注 · 2026-10-09 docs-lead】当前规范（2.0 架构基线有效）· 2.1 开发期计划/任务以 `swdm2/docs/plan_2.1/DEV_PLAN_2.1.md` **v1.1**（captain 已认可）为准 · 本文档受 2.1 变更影响的面见 DEV_PLAN §6「影响 2.0 模块」列 · 版本对账=本头部 vs `swdm2/Directory.Build.props`（现 2.0.2 · 2.1 目标 2.1.0）
 > 依据：`swdm2/docs/design_baseline_2.0.md`（9 条锁定决策 + 保留资产清单）与 `docs/research2/` 五份报告（wpf_stack / wpf_ui_testing / idm_download_kernel / csharp_steam_workshop / pcl2_xaml_patterns）
 > **文档地位：开发前置门（计划先行纪律）**——本文档 + t2 视觉规格 + t3 测试规格经 captain 认可、t5 讨论组终裁后，才允许开放开发任务（写产品代码）。研究、骨架与环境准备（含 t4 spike）不算开发。
 

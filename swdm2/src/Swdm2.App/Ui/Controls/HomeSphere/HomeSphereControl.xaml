@@ -1,37 +1,64 @@
 <UserControl x:Class="Swdm2.App.Ui.Controls.HomeSphere.HomeSphereControl"
-             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-             mc:Ignorable="d"
-             d:DesignHeight="600" d:DesignWidth="800"
-             Background="Transparent">
-    <!--
-      D5.15 球体主页核心控件（t2 v1.4 §2.8 行号级规格）：
-      - Viewport3D 全幅（契约 id SphereHome_Host）
-      - 右下象限相机 + 鼠标=PointLight 光源
-      - 贴图三角面（方形 UV 裁剪）+ 无贴图区透明（液态玻璃观感由宿主页底色承载）
-      - 对话泡泡（贴图命中时其上方浮出游戏名；移开复原）
-      颜色一律 DynamicResource swdm-*（t2 §1.4 不变量③）。
-    -->
-    <Grid>
-        <Viewport3D x:Name="SphereHost" AutomationProperties.AutomationId="SphereHome_Host"
-                    ClipToBounds="False"/>
-        <!-- 对话泡泡（默认隐藏；命中贴图时移动到命中点上方） -->
-        <Border x:Name="GameBubble" AutomationProperties.AutomationId="GameBubbleHost"
-                Visibility="Collapsed"
-                Background="{DynamicResource swdm-SurfaceRaisedBrush}"
-                BorderBrush="{DynamicResource swdm-Accent500Brush}" BorderThickness="1"
-                CornerRadius="6" Padding="10,5" HorizontalAlignment="Left" VerticalAlignment="Top"
-                IsHitTestVisible="False">
-            <TextBlock x:Name="GameBubbleText" FontSize="12"
-                       Foreground="{DynamicResource swdm-TextPrimaryBrush}"/>
-        </Border>
-        <!-- 空态引导（无任何贴图=全透明球+文案） -->
-        <TextBlock x:Name="EmptyHint" AutomationProperties.AutomationId="SphereHome_EmptyHint"
-                   Text="在设置里绑定游戏后，图标会浮上球体"
-                   FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center"
-                   Visibility="Collapsed"
-                   Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
-    </Grid>
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Background="Transparent" Focusable="False">
+ <Grid x:Name="SceneRoot" Background="Transparent">
+  <Grid.Resources>
+   <Style x:Key="TileFocusStyle" TargetType="Button">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="2"/>
+    <Setter Property="Padding" Value="0"/>
+    <Setter Property="Template">
+     <Setter.Value><ControlTemplate TargetType="Button">
+      <Border CornerRadius="5" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"/>
+     </ControlTemplate></Setter.Value>
+    </Setter>
+    <Style.Triggers>
+     <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource swdm-Accent500Brush}"/></Trigger>
+    </Style.Triggers>
+   </Style>
+  </Grid.Resources>
+  <Canvas x:Name="MaterialResources" Visibility="Collapsed" IsHitTestVisible="False"/>
+  <Canvas x:Name="SphereClip" ClipToBounds="True" IsHitTestVisible="True">
+   <Viewport3D x:Name="SphereHost" AutomationProperties.AutomationId="SphereHome_Host"/>
+  </Canvas>
+  <Canvas x:Name="TileFocusLayer" ClipToBounds="True"/>
+  <Grid x:Name="HintSlot" HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False">
+   <TextBlock x:Name="EmptyHint" AutomationProperties.AutomationId="SphereHome_EmptyHint"
+    Text="在设置里绑定游戏后，图标会浮上球体" FontSize="13" Margin="0,12,0,0"
+    MaxWidth="280" TextWrapping="Wrap" Background="{DynamicResource swdm-SurfaceCanvasBrush}"
+    Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
+  </Grid>
+  <Canvas x:Name="DetailLayer" IsHitTestVisible="True">
+   <Border Width="{Binding ActualWidth,ElementName=GameBubble}" Height="{Binding ActualHeight,ElementName=GameBubble}"
+    Canvas.Left="{Binding (Canvas.Left),ElementName=GameBubble}" Canvas.Top="{Binding (Canvas.Top),ElementName=GameBubble}"
+    Visibility="{Binding Visibility,ElementName=GameBubble}" Opacity="{Binding Opacity,ElementName=GameBubble}"
+    RenderTransform="{Binding RenderTransform,ElementName=GameBubble}" CornerRadius="14" IsHitTestVisible="False"
+    Background="{DynamicResource swdm-GlassPanelBrush}">
+    <Border.Effect><DropShadowEffect Color="{DynamicResource swdm-GlassShadowColor}" BlurRadius="22" ShadowDepth="7" Opacity="0.35"/></Border.Effect>
+   </Border>
+   <Border x:Name="GameBubble" AutomationProperties.AutomationId="GameBubbleHost"
+    Width="248" Padding="14" CornerRadius="14" BorderThickness="1" Visibility="Collapsed" Opacity="0"
+    Background="{DynamicResource swdm-GlassPanelBrush}" BorderBrush="{DynamicResource swdm-GlassEdgeBrush}"
+    MouseEnter="Bubble_MouseEnter" MouseLeave="Bubble_MouseLeave">
+    <Border.RenderTransform><TranslateTransform x:Name="BubbleOffset"/></Border.RenderTransform>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel>
+     <Grid Margin="0,0,0,8">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <Image x:Name="GameBubbleImage" Width="72" Height="34" Stretch="UniformToFill" Margin="0,0,10,0" VerticalAlignment="Top"/>
+      <TextBlock x:Name="GameBubbleText" Grid.Column="1" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"
+       Foreground="{DynamicResource swdm-TextPrimaryBrush}"/>
+     </Grid>
+     <TextBlock x:Name="GameBubbleAppId" FontSize="12" Margin="0,6,0,14"
+      Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
+     <Button x:Name="DetailOpenButton" AutomationProperties.AutomationId="SphereHome_DetailOpenButton"
+      Content="进入游戏主页" Style="{DynamicResource swdm-PrimaryButtonStyle}" Click="DetailOpen_Click"
+      GotKeyboardFocus="Detail_GotKeyboardFocus" LostKeyboardFocus="Detail_LostKeyboardFocus"/>
+    </StackPanel>
+    </ScrollViewer>
+   </Border>
+  </Canvas>
+ </Grid>
 </UserControl>

@@ -6,13 +6,13 @@ public sealed record AppId
 {
     private readonly int _value;
 
-    /// <summary>AppId 数值。Steam 平台约定为正数；引入与 <c>with</c> 克隆时强制校验。</summary>
+    /// <summary>AppId 数值。Steam 平台约定为非零正数；引入与 <c>with</c> 克隆时强制校验。</summary>
     public int Value
     {
         get => _value;
-        init => _value = value != 0
+        init => _value = value > 0
             ? value
-            : throw new ArgumentException("AppId 不能为 0。", nameof(Value));
+            : throw new ArgumentException("AppId 不能为 0 或负数。", nameof(Value));
     }
 
     public AppId(int value) => Value = value;

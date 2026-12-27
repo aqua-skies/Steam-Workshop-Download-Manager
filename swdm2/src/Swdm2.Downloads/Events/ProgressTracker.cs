@@ -31,7 +31,7 @@ public sealed class ProgressTracker
     /// </summary>
     public ProgressSnapshot Sample(ulong bytesReceived, ulong? totalBytes, DownloadState? state,
         IReadOnlyList<int>? segments = null, string? message = null,
-        DateTime? sampleUtc = null, double alpha = DefaultAlpha)
+        DateTime? sampleUtc = null, double alpha = DefaultAlpha, bool bytesReceivedKnown = true)
     {
         var now = sampleUtc ?? DateTime.UtcNow;
         double speed;
@@ -53,6 +53,8 @@ public sealed class ProgressTracker
                 speed = _emaSpeed; // 无可测增量：保持上次 EMA（首样本=0)
             }
 
+            if (state is DownloadState.Paused or DownloadState.Cancelled or DownloadState.Failed or DownloadState.Completed)
+                speed = 0;
             _emaSpeed = speed;
             _lastBytes = bytesReceived;
             _lastSampleUtc = now;
@@ -64,6 +66,6 @@ public sealed class ProgressTracker
         }
 
         return new ProgressSnapshot(TaskId, state, bytesReceived, totalBytes, speed, eta,
-            ProgressSnapshot.CopySegments(segments), message);
+            ProgressSnapshot.CopySegments(segments), message) { BytesReceivedKnown = bytesReceivedKnown };
     }
 }

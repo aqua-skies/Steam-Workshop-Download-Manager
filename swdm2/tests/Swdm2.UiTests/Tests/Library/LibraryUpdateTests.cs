@@ -53,8 +53,8 @@ public sealed class LibraryUpdateTests
             IReadOnlyList<InstalledModSnapshot> installed, CancellationToken ct = default)
         {
             Calls++;
-            // VM 侧基线=ItemLastUpdatedUtc ?? InstalledAtUtc（安装时间兜底，免首次全量假更新）
-            Assert.All(installed, s => Assert.NotNull(s.LocalLastUpdatedUtc));
+            // Game identity is explicit; missing remote baseline is not replaced by directory creation time.
+            Assert.All(installed, s => Assert.NotNull(s.GameId));
             return Task.FromResult(_result);
         }
     }
@@ -93,7 +93,7 @@ public sealed class LibraryUpdateTests
         StubQueue? queue = null)
     {
         var paths = new PathService(PathMode.Portable, AppContext.BaseDirectory);
-        return new LibraryPageViewModel(new StubScanner(entries), paths, source, queue);
+        return new LibraryPageViewModel(new StubScanner(entries), paths, source, queue, confirmUpdates: _ => Task.FromResult(true));
     }
 
     private static ModLibraryEntry Entry(PublishedFileId id, AppId app, string title, DateTime? updated = null) =>
@@ -149,7 +149,7 @@ public sealed class LibraryUpdateTests
     }
 
     [WpfFact]
-    public async Task Check_Updates_No_Updates_Latest_Hint()
+    public async Task Check_Updates_Without_Baseline_Remains_Unknown()
     {
         var source = new StubUpdateSource(Result<IReadOnlyList<ModUpdateCandidate>, SteamError>
             .Ok(Array.Empty<ModUpdateCandidate>()));
@@ -162,7 +162,7 @@ public sealed class LibraryUpdateTests
         await vm.CheckForUpdatesAsync();
 
         Assert.Equal(0, vm.UpdateCount);
-        Assert.Contains("最新", vm.UpdateHint);
+        Assert.Contains("待核验", vm.UpdateHint);
     }
 
     [WpfFact]
@@ -214,5 +214,171 @@ public sealed class LibraryUpdateTests
 
         Assert.False(vm.CheckForUpdatesCommand.CanExecute(null));
         Assert.False(vm.EnqueueAllUpdatesCommand.CanExecute(null));
+    }
+    private sealed class ScriptedSource : IWorkshopUpdateSource
+    {
+        public Func<IReadOnlyList<InstalledModSnapshot>, CancellationToken, Task<Result<IReadOnlyList<ModUpdateCandidate>, SteamError>>> Handler { get; set; }
+            = (_, _) => Task.FromResult(Result<IReadOnlyList<ModUpdateCandidate>, SteamError>.Ok(Array.Empty<ModUpdateCandidate>()));
+        public Task<Result<IReadOnlyList<ModUpdateCandidate>, SteamError>> CheckUpdatesAsync(
+            IReadOnlyList<InstalledModSnapshot> installed, CancellationToken ct = default) => Handler(installed, ct);
+    }
+
+    [WpfFact]
+    public async Task Scoped_Check_And_Reload_Preserve_Other_Game_Updates_Even_When_Target_Fails()
+    {
+        var a = new AppId(4000);
+        var b = new AppId(440);
+        var source = new ScriptedSource();
+        source.Handler = (_, _) => Task.FromResult(Result<IReadOnlyList<ModUpdateCandidate>, SteamError>.Ok(
+            new[] { Candidate(IdA, a, "A"), Candidate(IdB, b, "B") }));
+        var vm = new LibraryPageViewModel(new StubScanner(new[] { Entry(IdA, a, "A"), Entry(IdB, b, "B") }),
+            new PathService(PathMode.Portable, AppContext.BaseDirectory), source);
+        await vm.LoadAsync();
+        await vm.CheckForUpdatesAsync();
+        await vm.LoadAsync(); // Real news entry reloads the library before its scoped check.
+        Assert.All(vm.Rows, row => Assert.True(row.HasUpdate));
+        source.Handler = (installed, _) =>
+        {
+            Assert.Equal(IdB, Assert.Single(installed).ItemId);
+            return Task.FromResult(Result<IReadOnlyList<ModUpdateCandidate>, SteamError>.Ok(Array.Empty<ModUpdateCandidate>()));
+        };
+        await vm.CheckForUpdatesAsync(b);
+        Assert.Equal(IdA, Assert.Single(vm.UpdateCandidates).ItemId);
+        Assert.Equal(1, vm.UpdateCount);
+        Assert.True(vm.Rows[0].HasUpdate);
+        Assert.False(vm.Rows[1].HasUpdate);
+        source.Handler = (_, _) => Task.FromResult(Result<IReadOnlyList<ModUpdateCandidate>, SteamError>.Fail(SteamError.RateLimited));
+        await vm.CheckForUpdatesAsync(b);
+        Assert.Equal(IdA, Assert.Single(vm.UpdateCandidates).ItemId);
+        Assert.True(vm.Rows[0].HasUpdate);
+        Assert.Contains("失败", vm.UpdateHint);
+    }
+
+    [WpfFact]
+    public async Task Cancelled_Stale_Check_Cannot_Replace_Newer_Game_Result()
+    {
+        var a = new AppId(4000);
+        var b = new AppId(440);
+        var late = new TaskCompletionSource<Result<IReadOnlyList<ModUpdateCandidate>, SteamError>>();
+        var source = new ScriptedSource { Handler = (_, _) => late.Task }; // Deliberately ignores cancellation.
+        var vm = new LibraryPageViewModel(new StubScanner(new[] { Entry(IdA, a, "A"), Entry(IdB, b, "B") }),
+            new PathService(PathMode.Portable, AppContext.BaseDirectory), source);
+        await vm.LoadAsync();
+        using var cancel = new CancellationTokenSource();
+        var oldCheck = vm.CheckForUpdatesAsync(a, cancel.Token);
+        cancel.Cancel();
+        await oldCheck;
+        Assert.False(vm.IsChecking);
+        source.Handler = (_, _) => Task.FromResult(Result<IReadOnlyList<ModUpdateCandidate>, SteamError>.Ok(new[] { Candidate(IdB, b, "B") }));
+        await vm.CheckForUpdatesAsync(b);
+        late.SetResult(Result<IReadOnlyList<ModUpdateCandidate>, SteamError>.Ok(new[] { Candidate(IdA, a, "A") }));
+        await Task.Yield();
+        Assert.Equal(IdB, Assert.Single(vm.UpdateCandidates).ItemId);
+        Assert.False(vm.Rows[0].HasUpdate);
+        Assert.True(vm.Rows[1].HasUpdate);
+        Assert.Equal(1, vm.UpdateCount);
+    }    [WpfFact]
+    public async Task Update_Confirmation_Cancel_Enqueues_Nothing_And_Disables_Reentry()
+    {
+        var app = new AppId(4000);
+        var queue = new StubQueue();
+        var confirmation = new TaskCompletionSource<bool>();
+        var asks = 0;
+        var source = new StubUpdateSource(Result<IReadOnlyList<ModUpdateCandidate>, SteamError>.Ok(new[] { Candidate(IdA, app, "A") }));
+        var vm = new LibraryPageViewModel(new StubScanner(new[] { Entry(IdA, app, "A") }),
+            new PathService(PathMode.Portable, AppContext.BaseDirectory), source, queue,
+            confirmUpdates: count => { asks++; Assert.Equal(1, count); return confirmation.Task; });
+        await vm.LoadAsync();
+        await vm.CheckForUpdatesAsync();
+        Assert.True(vm.EnqueueAllUpdatesCommand.CanExecute(null));
+        Assert.True(vm.EnqueueRowUpdateCommand.CanExecute(vm.Rows[0]));
+        var pending = vm.EnqueueAllUpdatesAsync();
+        Assert.False(vm.EnqueueAllUpdatesCommand.CanExecute(null));
+        Assert.False(vm.EnqueueRowUpdateCommand.CanExecute(vm.Rows[0]));
+        await vm.EnqueueRowUpdateAsync(vm.Rows[0]);
+        Assert.Equal(1, asks);
+        confirmation.SetResult(false);
+        await pending;
+        Assert.Empty(queue.Enqueued);
+        Assert.Single(vm.UpdateCandidates);
+        Assert.True(vm.Rows[0].HasUpdate);
+        Assert.True(vm.EnqueueAllUpdatesCommand.CanExecute(null));
+        Assert.Contains("取消", vm.UpdateHint);
+    }
+
+    [WpfFact]
+    public async Task Confirmed_Row_Update_Only_Enqueues_Selected_Candidate_And_Failure_Preserves_Remainder()
+    {
+        var app = new AppId(4000);
+        var source = new StubUpdateSource(Result<IReadOnlyList<ModUpdateCandidate>, SteamError>.Ok(new[]
+            { Candidate(IdA, app, "A"), Candidate(IdB, app, "B") }));
+        var accepted = new List<DownloadTask>();
+        var vm = new LibraryPageViewModel(new StubScanner(new[] { Entry(IdA, app, "A"), Entry(IdB, app, "B") }),
+            new PathService(PathMode.Portable, AppContext.BaseDirectory), source,
+            enqueueDownload: task => { accepted.Add(task); return Task.CompletedTask; },
+            confirmUpdates: _ => Task.FromResult(true));
+        await vm.LoadAsync();
+        await vm.CheckForUpdatesAsync();
+        await vm.EnqueueRowUpdateAsync(vm.Rows[1]);
+        Assert.Equal(IdB, Assert.Single(accepted).Item.Id);
+        Assert.Equal(IdA, Assert.Single(vm.UpdateCandidates).ItemId);
+        Assert.True(vm.Rows[0].HasUpdate);
+        Assert.False(vm.Rows[1].HasUpdate);
+        Assert.False(vm.EnqueueRowUpdateCommand.CanExecute(vm.Rows[1]));
+
+        var calls = 0;
+        var failingVm = new LibraryPageViewModel(new StubScanner(new[] { Entry(IdA, app, "A"), Entry(IdB, app, "B") }),
+            new PathService(PathMode.Portable, AppContext.BaseDirectory), source,
+            enqueueDownload: _ => ++calls == 1 ? Task.CompletedTask : Task.FromException(new IOException("queue unavailable")),
+            confirmUpdates: _ => Task.FromResult(true));
+        await failingVm.LoadAsync();
+        await failingVm.CheckForUpdatesAsync();
+        await failingVm.EnqueueAllUpdatesAsync();
+        Assert.Equal(2, calls);
+        Assert.Equal(IdB, Assert.Single(failingVm.UpdateCandidates).ItemId);
+        Assert.False(failingVm.Rows[0].HasUpdate);
+        Assert.True(failingVm.Rows[1].HasUpdate);
+        Assert.Contains("入队失败", failingVm.UpdateHint);
+        Assert.True(failingVm.EnqueueAllUpdatesCommand.CanExecute(null));
+    }
+    private sealed class MutableScanner : ILibraryScanner
+    {
+        public string Fingerprint { get; set; } = "first";
+        public Task<IReadOnlyList<ModLibraryEntry>> ScanAsync(CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<ModLibraryEntry>>(new[] { Entry(IdA, new AppId(4000), "A") with { ScanFingerprint = Fingerprint } });
+    }
+    private sealed class ReportSource : IWorkshopUpdateSource
+    {
+        public List<bool> ForceRefreshes { get; } = new();
+        public Task<Result<IReadOnlyList<ModUpdateCandidate>, SteamError>> CheckUpdatesAsync(IReadOnlyList<InstalledModSnapshot> installed, CancellationToken ct = default)
+            => Task.FromResult(Result<IReadOnlyList<ModUpdateCandidate>, SteamError>.Ok(Array.Empty<ModUpdateCandidate>()));
+        public Task<Result<WorkshopUpdateReport, SteamError>> CheckReportAsync(IReadOnlyList<InstalledModSnapshot> installed, bool forceRefresh = false, CancellationToken ct = default)
+        {
+            ForceRefreshes.Add(forceRefresh);
+            Assert.Null(Assert.Single(installed).LocalLastUpdatedUtc); // No directory-ctime substitute.
+            return Task.FromResult(Result<WorkshopUpdateReport, SteamError>.Ok(new WorkshopUpdateReport(
+                Array.Empty<ModUpdateCandidate>(), new Dictionary<PublishedFileId, string> { [IdA] = "待核验：缺少安装基线" })));
+        }
+    }
+
+    [WpfFact]
+    public async Task Enter_Library_Deduplicates_Scan_Changes_But_Manual_Check_Forces_Refresh_And_Unknown_Is_Visible()
+    {
+        var scanner = new MutableScanner();
+        var source = new ReportSource();
+        var vm = new LibraryPageViewModel(scanner, new PathService(PathMode.Portable, AppContext.BaseDirectory), source);
+        await vm.LoadAsync(checkForUpdates: true);
+        Assert.Equal(new[] { false }, source.ForceRefreshes);
+        Assert.Contains("待核验", vm.Rows[0].UpdateStatus);
+        Assert.Contains("未声称", vm.UpdateHint);
+        Assert.Equal(0, vm.UpdateCount);
+        await vm.LoadAsync(checkForUpdates: true);
+        Assert.Single(source.ForceRefreshes);
+        scanner.Fingerprint = "changed";
+        await vm.LoadAsync(checkForUpdates: true);
+        Assert.Equal(2, source.ForceRefreshes.Count);
+        await vm.CheckForUpdatesAsync();
+        Assert.True(source.ForceRefreshes.Last());
+        Assert.Equal(3, source.ForceRefreshes.Count);
     }
 }

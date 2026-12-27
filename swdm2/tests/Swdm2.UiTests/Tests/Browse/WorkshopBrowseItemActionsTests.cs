@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -86,7 +86,7 @@ public sealed class WorkshopBrowseItemActionsTests
             openDetail: null,
             downloadTaskFactory: item =>
             {
-                var app = item.AppId ?? new AppId(4000);
+                var app = item.AppId!;
                 var workshopItem = new WorkshopItem(new PublishedFileId((ulong)item.Id), app, item.Title);
                 return new DownloadTask(DownloadTaskId.New(), workshopItem, app, $"C:/w/{app.Value}")
                 {
@@ -97,10 +97,8 @@ public sealed class WorkshopBrowseItemActionsTests
             downloads: null, provider: null, scheduler: null,
             navigateToDownloads: () => navigated = true);
 
-        Assert.True(vm.DownloadItemCommand.CanExecute(null));
-        vm.DownloadItemCommand.Execute(Item(100001));
-        // 异步命令完成（RelayCommand async;等一拍）
-        await Task.Delay(50);
+        Assert.True(vm.DownloadItemCommand.CanExecute(Item(100001)));
+        await vm.DownloadItemAsync(Item(100001));
 
         Assert.Single(queue.Enqueued);
         var task = queue.Enqueued[0];
@@ -108,6 +106,42 @@ public sealed class WorkshopBrowseItemActionsTests
         Assert.Equal(4000, task.Item.AppId.Value);
         Assert.Equal(DownloadProvider.SteamCmd, task.Provider);
         Assert.True(navigated); // 入队后跳下载页（同详情页旅程）
+    }
+
+    [WpfFact]
+    public async Task Download_Rejects_Missing_Ids_Unknown_Game_And_Foreign_Selection()
+    {
+        foreach (var item in new[] { Item() with { Id = 0 }, Item() with { AppId = null }, Item() with { Id = -1 } })
+        {
+            var queue = new StubQueue();
+            var vm = new WorkshopBrowsePageViewModel(new[] { item }, null,
+                _ => throw new InvalidOperationException("Factory must not run"), queue,
+                null, null, null, null);
+            Assert.False(vm.DownloadItemCommand.CanExecute(item));
+            await vm.DownloadItemAsync(item);
+            Assert.Empty(queue.Enqueued);
+            Assert.NotEmpty(vm.ErrorMessage!);
+        }
+        var foreignQueue = new StubQueue();
+        var foreignVm = new WorkshopBrowsePageViewModel(new[] { Item(1) }, null,
+            _ => throw new InvalidOperationException("Factory must not run"), foreignQueue,
+            null, null, null, null);
+        await foreignVm.DownloadItemAsync(Item(2));
+        Assert.Empty(foreignQueue.Enqueued);
+    }
+
+    [WpfFact]
+    public async Task Factory_Exception_Is_Visible_And_Does_Not_Navigate()
+    {
+        var queue = new StubQueue();
+        var navigated = false;
+        var vm = new WorkshopBrowsePageViewModel(new[] { Item() }, null,
+            _ => throw new InvalidOperationException("metadata unavailable"), queue,
+            null, null, null, () => navigated = true);
+        await vm.DownloadItemAsync(Item());
+        Assert.Contains("metadata unavailable", vm.ErrorMessage);
+        Assert.Empty(queue.Enqueued);
+        Assert.False(navigated);
     }
 
     [WpfFact]

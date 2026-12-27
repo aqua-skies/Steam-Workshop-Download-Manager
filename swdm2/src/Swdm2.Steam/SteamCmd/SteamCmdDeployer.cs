@@ -23,6 +23,10 @@ public interface ISteamCmdVersionProbe
 /// <summary>探针结果：直接子进程退出码（自更新重拉=7）+ 合并 stdout。</summary>
 public sealed record VersionProbeResult(int ExitCode, string StdOut, SteamError? Error = null);
 
+/// <summary>Fixed metadata only: never contains paths, process arguments, output, or exception messages.</summary>
+public sealed record SteamCmdProbeDiagnostic(string Stage, int? ExitCode = null, bool BannerDetected = false,
+    string? ExceptionType = null, int? NativeErrorCode = null);
+
 /// <summary>
 /// 默认探针：`steamcmd.exe +login anonymous +quit`（实测 2026-10-02）：
 /// - `+version` 命令不存在（"Command not found: version"）——版本串只从 banner 行解析；
@@ -36,46 +40,141 @@ public sealed class SteamCmdProcessProbe : ISteamCmdVersionProbe
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(300);
 
     private readonly TimeSpan _timeout;
-    public SteamCmdProcessProbe(TimeSpan? timeout = null) => _timeout = timeout ?? DefaultTimeout;
+    private readonly Func<ProcessStartInfo, Process> _start;
+    private readonly Action<SteamCmdProbeDiagnostic>? _diagnostic;
+    public SteamCmdProcessProbe(TimeSpan? timeout = null, Action<SteamCmdProbeDiagnostic>? diagnostic = null)
+        : this(timeout, psi => Process.Start(psi) ?? throw new InvalidOperationException("steamcmd probe did not start."), diagnostic) { }
+
+    internal SteamCmdProcessProbe(TimeSpan? timeout, Func<ProcessStartInfo, Process> start,
+        Action<SteamCmdProbeDiagnostic>? diagnostic = null)
+    { _timeout = timeout ?? DefaultTimeout; _start = start; _diagnostic = diagnostic; }
+
+    private void Diagnose(string stage, int? exitCode = null, bool banner = false, Exception? error = null)
+    {
+        try { _diagnostic?.Invoke(new(stage, exitCode, banner, error?.GetType().FullName,
+            error is System.ComponentModel.Win32Exception native ? native.NativeErrorCode : null)); }
+        catch { /* Observability must not change probe behavior. */ }
+    }
 
     public Task<VersionProbeResult> ProbeAsync(string exePath, CancellationToken ct = default)
     {
+        string absoluteExePath;
+        try { absoluteExePath = Path.GetFullPath(exePath); }
+        catch (Exception ex) { Diagnose("resolve-failed", error: ex); throw; }
         // 实测约束：steamcmd 不能从含非 ASCII 字符的路径启动（Fatal exit=-2，
         // "cannot run from a folder path that includes non-English characters"）。
         // 门控在探针级：不启动进程直接返回 InvalidConfiguration；
         // 桩探针不启动进程故不受影响（测试 seam——沙箱无 ASCII 可写目录时离线测试仍可跑）。
-        if (exePath.Any(c => c > 127))
+        if (absoluteExePath.Any(c => c > 127))
+        {
+            Diagnose("invalid-configuration");
             return Task.FromResult(new VersionProbeResult(0, string.Empty, SteamError.InvalidConfiguration));
+        }
 
-        return ProbeCoreAsync(exePath, ct);
+        return ProbeCoreAsync(absoluteExePath, ct);
     }
 
     private async Task<VersionProbeResult> ProbeCoreAsync(string exePath, CancellationToken ct)
     {
-        using var p = new Process();
-        p.StartInfo = new ProcessStartInfo(exePath, "+login anonymous +quit")
+        ct.ThrowIfCancellationRequested();
+        string workingDirectory;
+        try { workingDirectory = CreateProbeWorkingDirectory(exePath, Path.GetTempPath()); }
+        catch (Exception ex) { Diagnose("working-directory-failed", error: ex); throw; }
+        try { return await ProbeInWorkingDirectoryAsync(exePath, workingDirectory, ct); }
+        finally
+        {
+            // Delete only our own empty directory. Native bootstrap files must survive.
+            try
+            {
+                if ((File.GetAttributes(workingDirectory) & FileAttributes.ReparsePoint) == 0)
+                    Directory.Delete(workingDirectory, recursive: false);
+            }
+            catch { /* Never replace the probe result or cancellation with cleanup failure. */ }
+        }
+    }
+
+    internal static string CreateProbeWorkingDirectory(string exePath, string tempRoot)
+    {
+        var root = Path.GetFullPath(tempRoot);
+        if (root.Any(c => c > 127))
+        {
+            root = Path.GetDirectoryName(exePath)!; // exePath already passed the ASCII gate.
+            var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            if (!string.IsNullOrEmpty(windows)
+                && (root.Equals(windows, StringComparison.OrdinalIgnoreCase)
+                    || root.StartsWith(windows.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar,
+                        StringComparison.OrdinalIgnoreCase)))
+                throw new IOException("No independent ASCII probe working directory is available.");
+        }
+        if (root.Any(c => c > 127) || !Directory.Exists(root))
+            throw new IOException("Probe working directory parent must exist and be ASCII.");
+        string directory;
+        do { directory = Path.Combine(root, "swdm-probe-" + Guid.NewGuid().ToString("N")); }
+        while (Directory.Exists(directory) || File.Exists(directory));
+        Directory.CreateDirectory(directory);
+        return directory;
+    }
+
+    private async Task<VersionProbeResult> ProbeInWorkingDirectoryAsync(string exePath, string workingDirectory, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var startInfo = new ProcessStartInfo(exePath)
         {
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             RedirectStandardInput = true,
             CreateNoWindow = true,
+            // Real warm-run A/B failed from the executable directory, even with ASCII paths.
+            WorkingDirectory = workingDirectory,
         };
-        p.Start();
-        p.StandardInput.Close(); // 1.x 纪律：stdin 关闭，steamcmd 不等控制台输入
-        var readOut = p.StandardOutput.ReadToEndAsync(ct);
+        foreach (var argument in new[] { "+login", "anonymous", "+quit" }) startInfo.ArgumentList.Add(argument);
+        Process started;
+        try { started = _start(startInfo); }
+        catch (Exception ex) { Diagnose("start-failed", error: ex); throw; }
+        using var p = started;
+        Diagnose("started");
+        Task<string> readOut, readError;
         try
         {
-            await p.WaitForExitAsync(ct).WaitAsync(_timeout, ct);
+            p.StandardInput.Close(); // 1.x 纪律：stdin 关闭，steamcmd 不等控制台输入
+            // Keep draining both pipes while cancellation is reaping the process tree.
+            readOut = p.StandardOutput.ReadToEndAsync();
+            readError = p.StandardError.ReadToEndAsync();
         }
-        catch (TimeoutException)
+        catch (Exception ex) { Diagnose("pipe-setup-failed", error: ex); throw; }
+        try
         {
-            KillTree(p);
-            try { await readOut.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None); } catch { }
+            await Task.WhenAll(p.WaitForExitAsync(ct), readOut, readError).WaitAsync(_timeout, ct);
+        }
+        catch (TimeoutException ex)
+        {
+            await ReapAsync(p, readOut, readError);
+            Diagnose("timeout", p.HasExited ? p.ExitCode : null, error: ex);
             throw new TimeoutException($"steamcmd probe 超时 {_timeout.TotalSeconds:F0}s");
         }
-        var stdout = await readOut.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+        catch (OperationCanceledException ex)
+        {
+            await ReapAsync(p, readOut, readError);
+            Diagnose("cancelled", p.HasExited ? p.ExitCode : null, error: ex);
+            throw;
+        }
+        catch (Exception ex) { Diagnose("wait-failed", error: ex); throw; }
+        var stdout = await readOut;
+        Diagnose("exited", p.ExitCode, Regex.IsMatch(stdout,
+            @"Steam Console Client \(c\) Valve Corporation - version (\d+)", RegexOptions.CultureInvariant));
         return new VersionProbeResult(p.ExitCode, stdout);
+    }
+
+    private static async Task ReapAsync(Process process, Task<string> stdout, Task<string> stderr)
+    {
+        KillTree(process);
+        try
+        {
+            await Task.WhenAll(process.WaitForExitAsync(CancellationToken.None), stdout, stderr)
+                .WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+        }
+        catch { /* Cleanup is bounded; preserve the caller's cancellation or timeout. */ }
     }
 
     /// <summary>杀全树（steamcmd 自更新会重拉子进程，进程链持有重定向句柄）。</summary>
@@ -92,7 +191,7 @@ public sealed class SteamCmdProcessProbe : ISteamCmdVersionProbe
 ///   Throttler 未知 bucket 回退 Zero=无节流——CDN 大文件单发，非 D2.6 元数据高频域，无实测需求）；
 /// - 幂等：快路径（exe+zip 存在 & sha 与指纹基线一致）直接返回，0 请求 0 进程；
 /// - 损坏检测：zip/exe sha 与基线不符 → 重下或重解压（单次重试，幂等）；
-/// - 基线 sidecar：steamcmd.fingerprint.json（自记录，M1：Valve 无官方签名）。
+/// - 基线 sidecar：steamcmd.fingerprint.json（自记录完整性基线，不替代厂商签名验证）。
 /// </summary>
 public sealed class SteamCmdDeployer : ISteamCmdDeployer
 {
@@ -112,9 +211,13 @@ public sealed class SteamCmdDeployer : ISteamCmdDeployer
     private readonly string _zipUrl;
     private readonly ICircuitBreaker? _breaker;
     private readonly IThrottler? _throttler;
+    private readonly TimeSpan _downloadTimeout;
+    private readonly string? _configuredExePath;
+    private SteamCmdDeployment? _configuredDeployment;
 
     public SteamCmdDeployer(IPathService paths, IHttpClientFactory factory, ISteamCmdVersionProbe probe,
-        string? zipUrl = null, ICircuitBreaker? breaker = null, IThrottler? throttler = null)
+        string? zipUrl = null, ICircuitBreaker? breaker = null, IThrottler? throttler = null,
+        TimeSpan? downloadTimeout = null, string? configuredExePath = null)
     {
         _paths = paths ?? throw new ArgumentNullException(nameof(paths));
         _factory = factory ?? throw new ArgumentNullException(nameof(factory));
@@ -122,12 +225,17 @@ public sealed class SteamCmdDeployer : ISteamCmdDeployer
         _zipUrl = string.IsNullOrWhiteSpace(zipUrl) ? OfficialZipUrl : zipUrl;
         _breaker = breaker;
         _throttler = throttler;
+        _downloadTimeout = downloadTimeout ?? TimeSpan.FromMinutes(3);
+        _configuredExePath = string.IsNullOrWhiteSpace(configuredExePath) ? null : configuredExePath.Trim();
+        if (_downloadTimeout <= TimeSpan.Zero || _downloadTimeout.TotalMilliseconds > uint.MaxValue - 1)
+            throw new ArgumentOutOfRangeException(nameof(downloadTimeout));
     }
 
     public SteamCmdDeployment? Current
     {
         get
         {
+            if (_configuredExePath is not null) return _configuredDeployment;
             var (dir, exe, zip, fpFile) = Paths();
             return File.Exists(exe) && File.Exists(zip) && File.Exists(fpFile)
                 ? ReadFingerprint(fpFile)
@@ -137,9 +245,13 @@ public sealed class SteamCmdDeployer : ISteamCmdDeployer
 
     public async Task<Result<SteamCmdDeployment, SteamError>> EnsureAsync(CancellationToken ct = default)
     {
+        if (_configuredExePath is not null)
+            return await ProbeConfiguredAsync(ct).ConfigureAwait(false);
         var (dir, exe, zip, fpFile) = Paths();
-
-
+        // Fail before any download: Valve cannot run from a non-ASCII working path.
+        // Stub probes deliberately keep the existing offline-test seam usable.
+        if (_probe is SteamCmdProcessProbe && exe.Any(c => c > 127))
+            return Result<SteamCmdDeployment, SteamError>.Fail(SteamError.InvalidConfiguration);
         if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
 
         var baseline = ReadFingerprint(fpFile);
@@ -213,6 +325,30 @@ public sealed class SteamCmdDeployer : ISteamCmdDeployer
         return Result<SteamCmdDeployment, SteamError>.Fail(SteamError.CorruptAsset);
     }
 
+    private async Task<Result<SteamCmdDeployment, SteamError>> ProbeConfiguredAsync(CancellationToken ct)
+    {
+        try
+        {
+            var exe = _configuredExePath!;
+            if (!Path.IsPathFullyQualified(exe) || !File.Exists(exe)
+                || (_probe is SteamCmdProcessProbe && exe.Any(c => c > 127)))
+                return Result<SteamCmdDeployment, SteamError>.Fail(SteamError.InvalidConfiguration);
+            var result = await _probe.ProbeAsync(exe, ct).ConfigureAwait(false);
+            if (result.Error is { } error) return Result<SteamCmdDeployment, SteamError>.Fail(error);
+            var version = ParseVersion(result.StdOut);
+            if (result.ExitCode is not (0 or 7) || version is null)
+                return Result<SteamCmdDeployment, SteamError>.Fail(SteamError.VersionCheck);
+            // An existing user installation has no SWDM zip baseline; never invent one.
+            _configuredDeployment = new SteamCmdDeployment(exe, version, string.Empty, 0, DateTimeOffset.UtcNow);
+            return Result<SteamCmdDeployment, SteamError>.Ok(_configuredDeployment);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (TimeoutException) { return Result<SteamCmdDeployment, SteamError>.Fail(SteamError.Timeout); }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
+        { return Result<SteamCmdDeployment, SteamError>.Fail(SteamError.InvalidConfiguration); }
+        catch (Exception) { return Result<SteamCmdDeployment, SteamError>.Fail(SteamError.VersionCheck); }
+    }
+
     private (string dir, string exe, string zip, string fp) Paths()
     {
         var dir = _paths.SteamCmdDirectory;
@@ -224,40 +360,54 @@ public sealed class SteamCmdDeployer : ISteamCmdDeployer
     {
         var (_, _, zip, _) = Paths();
         var part = Path.Combine(_paths.SteamCmdDirectory, PartName);
-
-        return await ResiliencePipeline.ExecuteAsync(Bucket, _throttler, _breaker, async token =>
+        using var deadline = new CancellationTokenSource(_downloadTimeout);
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
+        try
         {
-            var clientResult = _factory.CreateClient();
-            if (!clientResult.IsOk)
-                return Result<string, SteamError>.Fail(clientResult.Error ?? SteamError.None);
-
-            using var client = clientResult.Value!;
-            try
+            return await ResiliencePipeline.ExecuteAsync(Bucket, _throttler, _breaker, async token =>
             {
-                using var resp = await client.GetAsync(_zipUrl, HttpCompletionOption.ResponseHeadersRead, token)
-                    .ConfigureAwait(false);
-                if (resp.StatusCode == HttpStatusCode.TooManyRequests)
-                    return Result<string, SteamError>.Fail(SteamError.RateLimited);
-                if (resp.StatusCode == HttpStatusCode.Forbidden)
-                    return Result<string, SteamError>.Fail(SteamError.Blocked);
-                if (resp.StatusCode == HttpStatusCode.NotFound)
-                    return Result<string, SteamError>.Fail(SteamError.NotFound);
-                if (!resp.IsSuccessStatusCode)
+                var clientResult = _factory.CreateClient();
+                if (!clientResult.IsOk)
+                    return Result<string, SteamError>.Fail(clientResult.Error ?? SteamError.None);
+
+                using var client = clientResult.Value!;
+                try
+                {
+                    using var resp = await client.GetAsync(_zipUrl, HttpCompletionOption.ResponseHeadersRead, token)
+                        .WaitAsync(token)
+                        .ConfigureAwait(false);
+                    if (resp.StatusCode == HttpStatusCode.TooManyRequests)
+                        return Result<string, SteamError>.Fail(SteamError.RateLimited);
+                    if (resp.StatusCode == HttpStatusCode.Forbidden)
+                        return Result<string, SteamError>.Fail(SteamError.Blocked);
+                    if (resp.StatusCode == HttpStatusCode.NotFound)
+                        return Result<string, SteamError>.Fail(SteamError.NotFound);
+                    if (!resp.IsSuccessStatusCode)
+                        return Result<string, SteamError>.Fail(SteamError.Network);
+
+                    await using (var fs = File.Create(part))
+                        await resp.Content.CopyToAsync(fs, token).WaitAsync(token).ConfigureAwait(false);
+                    return Result<string, SteamError>.Ok(part);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    return Result<string, SteamError>.Fail(SteamError.Timeout);
+                }
+                catch (HttpRequestException)
+                {
                     return Result<string, SteamError>.Fail(SteamError.Network);
-
-                await using (var fs = File.Create(part))
-                    await resp.Content.CopyToAsync(fs, token).ConfigureAwait(false);
-                return Result<string, SteamError>.Ok(part);
-            }
-            catch (TaskCanceledException) when (!token.IsCancellationRequested)
-            {
-                return Result<string, SteamError>.Fail(SteamError.Timeout);
-            }
-            catch (HttpRequestException)
-            {
-                return Result<string, SteamError>.Fail(SteamError.Network);
-            }
-        }, ct).ConfigureAwait(false);
+                }
+            }, request.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            // This includes a timeout while queued in the throttle gate.
+            return Result<string, SteamError>.Fail(SteamError.Timeout);
+        }
+        finally
+        {
+            if (deadline.IsCancellationRequested || ct.IsCancellationRequested) TryDelete(part);
+        }
     }
 
     /// <summary>覆盖解压（US-ASCII 路径已门控；解压失败=CorruptAsset）。</summary>

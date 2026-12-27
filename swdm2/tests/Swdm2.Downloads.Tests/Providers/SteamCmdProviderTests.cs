@@ -22,10 +22,31 @@ namespace Swdm2.Downloads.Tests.Providers;
 [Trait("Category", "Downloads")]
 public sealed class SteamCmdProviderTests
 {
+    [Fact]
+    public async Task Unknown_Runner_Bytes_Remain_Unknown_Until_Actual_Published_Content()
+    {
+        await using var bus = new DownloadEventBus(1);
+        var task = NewTask(fileSize: 128);
+        var runner = new StubRunner();
+        runner.Behavior = (request, progress, ct) =>
+        {
+            progress.Report(new SteamCmdProgress(40, 0, "Only percentage") { BytesReceivedKnown = false });
+            Assert.False(bus.GetLatest(task.Id)!.BytesReceivedKnown);
+            return Task.FromResult(Result<SteamCmdRunResult, SteamError>.Ok(
+                new SteamCmdRunResult(SteamCmdOutcome.Success, "ignored-stdout-path", 128, 128, "ok", 1)));
+        };
+        var provider = new SteamCmdProvider(new StubDeployer(), runner, bus, new StubBreaker());
+        var entry = ManuallyStartedEntry(task, out var cancellation);
+        using (cancellation)
+            Assert.True(await provider.ExecuteAsync(entry, cancellation.Token));
+        Assert.True(bus.GetLatest(task.Id)!.BytesReceivedKnown);
+        Assert.Equal(128UL, bus.GetLatest(task.Id)!.BytesReceived);
+        Assert.Equal(DownloadState.Completed, bus.GetLatest(task.Id)!.State);
+    }
     // SP-3 重定向的 TEMP 在中文工作区路径下会被 provider 的 ASCII 门正确拦截（实测 steamcmd Fatal exit=-2 同因）;
     // 测试目录须真 ASCII → LocalApplicationData（C:\Users\Lenovo\AppData\Local,用户名 ASCII)。
     private static readonly string AsciiRoot = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        Environment.GetEnvironmentVariable("SWDM2_ASCII_TEST_ROOT") ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "swdm2-tests", "d35-" + Guid.NewGuid().ToString("N"));
 
     private static DownloadTask NewTask(string? destDir = null, DownloadProvider provider = DownloadProvider.SteamCmd,
@@ -36,13 +57,13 @@ public sealed class SteamCmdProviderTests
             FileSize = fileSize
         };
         return new DownloadTask(new DownloadTaskId(Guid.NewGuid()), item, new AppId(4000),
-            destDir ?? "C:\\swdm2-d35\\content") { Provider = provider };
+            destDir ?? Path.Combine(AsciiRoot, "content", Guid.NewGuid().ToString("N"))) { Provider = provider };
     }
 
     private sealed class StubDeployer : ISteamCmdDeployer
     {
         public SteamCmdDeployment? Current { get; } =
-            new("C:\\steamcmd\\steamcmd.exe", "1788292693", "sha-baseline", 774825, DateTimeOffset.UtcNow);
+            new(Path.Combine(AsciiRoot, "engine", Guid.NewGuid().ToString("N"), "steamcmd.exe"), "1788292693", "sha-baseline", 774825, DateTimeOffset.UtcNow);
 
         public Task<Result<SteamCmdDeployment, SteamError>> EnsureAsync(CancellationToken ct = default)
             => Task.FromResult(Result<SteamCmdDeployment, SteamError>.Ok(Current!));
@@ -53,16 +74,51 @@ public sealed class SteamCmdProviderTests
         public List<SteamCmdRunRequest> Requests { get; } = new();
         public Func<SteamCmdRunRequest, IProgress<SteamCmdProgress>, CancellationToken, Task<Result<SteamCmdRunResult, SteamError>>>? Behavior { get; set; }
 
-        public Task<Result<SteamCmdRunResult, SteamError>> DownloadAsync(SteamCmdRunRequest request,
+        public async Task<Result<SteamCmdRunResult, SteamError>> DownloadAsync(SteamCmdRunRequest request,
             IProgress<SteamCmdProgress>? progress = null, CancellationToken ct = default,
             ISteamCmdLineObserver? observer = null)
         {
             lock (Requests) Requests.Add(request);
-            return Behavior is null
-                ? Task.FromResult(Result<SteamCmdRunResult, SteamError>.Ok(
-                      new SteamCmdRunResult(SteamCmdOutcome.Success, Path.Combine(request.InstallDir, "content"), 90_000, 90_000, "ok", 1.0)))
-                : Behavior(request, progress!, ct);
+            var result = Behavior is null
+                ? Result<SteamCmdRunResult, SteamError>.Ok(
+                      new SteamCmdRunResult(SteamCmdOutcome.Success, "ignored-stdout-path", 90_000, 90_000, "ok", 1.0))
+                : await Behavior(request, progress!, ct);
+            if (result.IsOk && result.Value!.Outcome == SteamCmdOutcome.Success && !ct.IsCancellationRequested)
+            {
+                var staged = Path.Combine(request.InstallDir, "steamapps", "workshop", "content",
+                    request.App.Value.ToString(), request.ItemId.Value.ToString());
+                Directory.CreateDirectory(staged);
+                await File.WriteAllBytesAsync(Path.Combine(staged, "payload.bin"), new byte[checked((int)result.Value!.BytesDone)], ct);
+            }
+            return result;
         }
+    }
+
+    private sealed class InvalidPathDeployer : ISteamCmdDeployer
+    {
+        public SteamCmdDeployment? Current => null;
+        public Task<Result<SteamCmdDeployment, SteamError>> EnsureAsync(CancellationToken ct = default)
+            => Task.FromResult(Result<SteamCmdDeployment, SteamError>.Fail(SteamError.InvalidConfiguration));
+    }
+
+    [Fact]
+    public async Task Invalid_Local_Path_Remains_Actionable_After_Repeated_Retry()
+    {
+        var runner = new StubRunner();
+        await using var bus = new DownloadEventBus(1);
+        var breaker = new StubBreaker();
+        var provider = new SteamCmdProvider(new InvalidPathDeployer(), runner, bus, breaker);
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            var entry = ManuallyStartedEntry(NewTask(), out var cts);
+            using (cts)
+            {
+                Assert.False(await provider.ExecuteAsync(entry, cts.Token));
+                Assert.Contains("请在设置中", bus.GetLatest(entry.Task.Id)!.Message!);
+            }
+        }
+        Assert.Equal(0, breaker.Failures);
+        Assert.Empty(runner.Requests);
     }
 
     private sealed class StubBreaker : ICircuitBreaker
@@ -113,7 +169,7 @@ public sealed class SteamCmdProviderTests
     [Fact]
     public async Task Queue_Driven_Download_Completes()
     {
-        var runDir = "C:\\swdm2-d35\\q1";
+        var runDir = Path.Combine(AsciiRoot, "q1");
         var runner = new StubRunner();
         var breaker = new StubBreaker();
         await using var bus = new DownloadEventBus(progressThrottleMs: 1);
@@ -152,7 +208,7 @@ public sealed class SteamCmdProviderTests
         await using var queue = new DownloadQueue();
         await using var scheduler = new DownloadScheduler(queue, provider.ExecuteAsync, maxConcurrent: 1);
 
-        var task = NewTask("C:\\swdm2-d35\\q2");
+        var task = NewTask(Path.Combine(AsciiRoot, "q2"));
         var entry = await queue.EnqueueAsync(task);
 
         Assert.True(SpinWaitFor(() => runner.Requests.Count == 1, TimeSpan.FromSeconds(5)));
@@ -184,7 +240,7 @@ public sealed class SteamCmdProviderTests
         await using var bus = new DownloadEventBus(progressThrottleMs: 1);
         var provider = new SteamCmdProvider(new StubDeployer(), runner, bus, breaker);
 
-        var entry = ManuallyStartedEntry(NewTask("C:\\swdm2-d35\\q3"), out var externalCts);
+        var entry = ManuallyStartedEntry(NewTask(Path.Combine(AsciiRoot, "q3")), out var externalCts);
         var exec = provider.ExecuteAsync(entry, externalCts.Token);
 
         Assert.True(SpinWaitFor(() => runner.Requests.Count == 1, TimeSpan.FromSeconds(5)));
@@ -210,7 +266,7 @@ public sealed class SteamCmdProviderTests
         await using var bus = new DownloadEventBus(progressThrottleMs: 1);
         var provider = new SteamCmdProvider(new StubDeployer(), runner, bus, new StubBreaker());
 
-        var entry = ManuallyStartedEntry(NewTask("C:\\swdm2-d35\\q4"), out var externalCts);
+        var entry = ManuallyStartedEntry(NewTask(Path.Combine(AsciiRoot, "q4")), out var externalCts);
         var exec = provider.ExecuteAsync(entry, externalCts.Token);
         Assert.True(SpinWaitFor(() => runner.Requests.Count == 1, TimeSpan.FromSeconds(5)));
 

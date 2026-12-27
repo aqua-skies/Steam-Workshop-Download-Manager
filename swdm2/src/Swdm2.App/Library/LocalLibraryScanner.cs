@@ -23,15 +23,21 @@ public sealed class LocalLibraryScanner : ILibraryScanner
     }
 
     public Task<IReadOnlyList<ModLibraryEntry>> ScanAsync(CancellationToken ct = default)
+        => Task.Run(() => Scan(ct), ct);
+
+    private IReadOnlyList<ModLibraryEntry> Scan(CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         var entries = new List<ModLibraryEntry>();
-        var contentRoot = Path.GetDirectoryName(_paths.WorkshopContent(new AppId(0)))
-            ?? _paths.SteamCmdDirectory;
+        // The content root has no game identity. Never manufacture an invalid AppId
+        // merely to ask the path service for its parent directory.
+        var contentRoot = Path.Combine(_paths.SteamCmdDirectory, "steamapps", "workshop", "content");
         if (!Directory.Exists(contentRoot))
-            return Task.FromResult<IReadOnlyList<ModLibraryEntry>>(entries);
+            return entries;
 
         foreach (var gameDir in Directory.EnumerateDirectories(contentRoot))
         {
+            ct.ThrowIfCancellationRequested();
             var gameName = Path.GetFileName(gameDir);
             if (!int.TryParse(gameName, out var appId) || appId <= 0)
                 continue;
@@ -46,27 +52,44 @@ public sealed class LocalLibraryScanner : ILibraryScanner
                     continue;
 
                 var info = new DirectoryInfo(itemDir);
+                var baseline = InstalledModBaseline.Read(itemDir, new AppId(appId), new PublishedFileId(itemId));
                 entries.Add(new ModLibraryEntry(new(itemId), new(appId),
-                    title: itemIdRaw, // 无元数据=标题用 id（D6.1 富化）
+                    title: baseline?.Title ?? itemIdRaw,
                     relativePath: Path.Combine(gameName, itemIdRaw))
                 {
                     InstalledAtUtc = info.CreationTimeUtc,
-                    FileSize = SafeDirectorySize(itemDir),
+                    FileSize = SafeDirectorySize(itemDir, ct),
+                    Baseline = baseline,
+                    ItemLastUpdatedUtc = baseline?.VerifiedInstalledVersion == true ? baseline.RemoteUpdatedUtc : null,
+                    ScanFingerprint = ScanFingerprint(itemDir, ct),
                 });
             }
         }
 
-        return Task.FromResult<IReadOnlyList<ModLibraryEntry>>(entries);
+        return entries;
     }
 
-    private static ulong? SafeDirectorySize(string dir)
+    private static string ScanFingerprint(string directory, CancellationToken ct)
+    {
+        using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        foreach (var path in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).OrderBy(p => p, StringComparer.Ordinal))
+        {
+            ct.ThrowIfCancellationRequested();
+            var info = new FileInfo(path);
+            hash.AppendData(System.Text.Encoding.UTF8.GetBytes($"{Path.GetRelativePath(directory, path)}\0{info.Length}\0{info.LastWriteTimeUtc.Ticks}\n"));
+        }
+        return Convert.ToHexString(hash.GetHashAndReset());
+    }
+
+    private static ulong? SafeDirectorySize(string dir, CancellationToken ct)
     {
         try
         {
             ulong sum = 0;
             foreach (var f in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
             {
-                sum += (ulong)new FileInfo(f).Length;
+                ct.ThrowIfCancellationRequested();
+                if (Path.GetFileName(f) != InstalledModBaseline.FileName) sum += (ulong)new FileInfo(f).Length;
             }
             return sum;
         }

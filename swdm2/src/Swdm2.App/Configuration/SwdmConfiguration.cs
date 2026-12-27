@@ -17,16 +17,27 @@ public static class SwdmConfiguration
     /// <summary>
     /// 加载配置：appsettings.json（exe 同级）+ 可选运行时覆盖（runtimeConfigPath 存在时叠加）。
     /// </summary>
-    public static IConfigurationRoot LoadConfiguration(string? runtimeConfigPath = null)
+    public static IConfigurationRoot LoadConfiguration(string? runtimeConfigPath = null, Action<string>? onRuntimeError = null)
     {
         var builder = new ConfigurationBuilder()
             .SetBasePath(AppContext.BaseDirectory)
             .AddJsonFile("appsettings.json", optional: false, reloadOnChange: true);
 
-        if (!string.IsNullOrEmpty(runtimeConfigPath) && File.Exists(runtimeConfigPath))
-            builder.AddJsonFile(runtimeConfigPath, optional: true, reloadOnChange: true);
+        if (string.IsNullOrEmpty(runtimeConfigPath) || !File.Exists(runtimeConfigPath))
+            return builder.Build();
 
-        return builder.Build();
+        builder.AddJsonFile(runtimeConfigPath, optional: true, reloadOnChange: true);
+        var runtimeSource = builder.Sources[^1];
+        try { return builder.Build(); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or FormatException)
+        {
+            // Preserve the user's file and keep Settings reachable. Invalid shipped defaults
+            // still fail the second Build; they must never be silently replaced.
+            builder.Sources.Remove(runtimeSource);
+            var defaults = builder.Build();
+            onRuntimeError?.Invoke("运行配置无法读取，已保留原文件并使用默认配置。请修复 config.json 后重启；修复前不会覆盖该文件。");
+            return defaults;
+        }
     }
 
     /// <summary>把三个选项节绑定到 DI（订阅方注入 IOptionsMonitor&lt;T&gt; 即获热更新）。</summary>

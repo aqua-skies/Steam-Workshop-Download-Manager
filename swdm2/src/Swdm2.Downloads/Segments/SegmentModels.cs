@@ -43,9 +43,13 @@ public sealed record ResumeMetadata(
         Array.Empty<Segment>(), null) { }
 }
 
-/// <summary>HTTP 下载请求（直链场景：预览图/直链 CDN 资源）。</summary>
+/// <summary>
+/// HTTP 下载请求（直链场景：预览图/直链 CDN 资源）。
+/// ExpectedSha256=显式哈希源（清单/发布物提供的 SHA256；null 时仅验证长度与范围，不能证明内容哈希）。
+/// </summary>
 public sealed record HttpDownloadRequest(
     string Url,
     string DestinationPath,
     string? SourcePageUrl = null,
-    IReadOnlyDictionary<string, string>? SourcePageParams = null);
+    IReadOnlyDictionary<string, string>? SourcePageParams = null,
+    string? ExpectedSha256 = null);

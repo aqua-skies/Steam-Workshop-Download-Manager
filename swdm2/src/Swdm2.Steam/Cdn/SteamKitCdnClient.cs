@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using SteamKit2;
 using SteamKit2.CDN;
 using SteamKit2.Internal;
@@ -35,6 +36,30 @@ public sealed class SteamKitCdnClient : ISteamCdnClient
     private readonly int _timeoutSeconds;
     private readonly int _chunkParallelism;
 
+    // Fixed stage names and exception types only: no IDs, hosts, tokens or messages.
+    internal Action<string>? ResolveDiagnostic { get; set; }
+
+    private void Diagnose(string stage, string phase, Stopwatch elapsed, Exception? error = null)
+    {
+        try { ResolveDiagnostic?.Invoke($"stage={stage};phase={phase};elapsedMs={elapsed.ElapsedMilliseconds};error={error?.GetType().Name ?? string.Empty}"); }
+        catch { /* Diagnostics cannot change request results. */ }
+    }
+
+    internal async Task<T> AwaitResolveStageAsync<T>(string stage, Func<Task<T>> operation, CancellationToken ct)
+    {
+        var elapsed = Stopwatch.StartNew();
+        Diagnose(stage, "start", elapsed);
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            var result = await operation().WaitAsync(ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            Diagnose(stage, "end", elapsed);
+            return result;
+        }
+        catch (Exception ex) { Diagnose(stage, "fault", elapsed, ex); throw; }
+    }
+
     // 测试 seam（生产=null=真链）
     internal Func<ulong, uint, CancellationToken, Task<PubFileSummary?>>? DetailsFunc;
     internal Func<uint, CancellationToken, Task<KeyValue?>>? AppDepotsFunc;
@@ -51,17 +76,24 @@ public sealed class SteamKitCdnClient : ISteamCdnClient
         _chunkParallelism = Math.Clamp(chunkParallelism ?? DefaultChunkParallelism, 1, 32);
     }
 
-    public async Task<Result<ManifestHandle, SteamError>> ResolveUgcManifestAsync(
+    public Task<Result<ManifestHandle, SteamError>> ResolveUgcManifestAsync(
         AppId app, PublishedFileId pubfile, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(app);
         ArgumentNullException.ThrowIfNull(pubfile);
-        var appId = (uint)app.Value;
+        return ResolveSafelyAsync(() => ResolveUgcManifestCoreAsync((uint)app.Value, pubfile, ct), ct);
+    }
 
+    private async Task<Result<ManifestHandle, SteamError>> ResolveUgcManifestCoreAsync(
+        uint appId, PublishedFileId pubfile, CancellationToken ct)
+    {
         // 1. 发布物详情（CM UnifiedMessages)
         var details = await (DetailsFunc ?? RealGetDetailsAsync)(pubfile.Value, appId, ct).ConfigureAwait(false);
         if (details is null)
             return Result<ManifestHandle, SteamError>.Fail(SteamError.Network); // 查询失败/无结果
+
+        if (details.PublishedFileId != pubfile.Value || (details.ConsumerAppId is { } consumer && consumer != appId))
+            return Result<ManifestHandle, SteamError>.Fail(SteamError.InvalidConfiguration);
 
         // 2. 直链分支（file_url)
         if (!string.IsNullOrEmpty(details.FileUrl))
@@ -78,15 +110,50 @@ public sealed class SteamKitCdnClient : ISteamCdnClient
         if (manifestId == 0)
             return Result<ManifestHandle, SteamError>.Fail(SteamError.InvalidConfiguration); // 无法定位 manifest
 
-        return await ResolveManifestAsync(appId, manifestId, ct).ConfigureAwait(false);
+        var resolved = await ResolveManifestAsync(appId, manifestId, ct).ConfigureAwait(false);
+        if (!resolved.IsOk || details.ConsumerAppId != appId) return resolved;
+        return Result<ManifestHandle, SteamError>.Ok(resolved.Value! with
+        {
+            ResolvedWorkshopItemId = pubfile.Value, ResolvedConsumerAppId = appId,
+            ResolvedContentHandle = details.HContentFile, ResolvedRemoteSize = details.RemoteSize,
+            ResolvedRemoteUpdatedUtc = details.RemoteUpdatedUtc
+        });
     }
 
-    public async Task<Result<ManifestHandle, SteamError>> ResolvePubFileManifestAsync(
+    public Task<Result<ManifestHandle, SteamError>> ResolvePubFileManifestAsync(
         AppId app, UgcId ugcId, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(app);
         ArgumentNullException.ThrowIfNull(ugcId);
-        return await ResolveManifestAsync((uint)app.Value, ugcId.Value, ct).ConfigureAwait(false);
+        return ResolveSafelyAsync(() => ResolveManifestAsync((uint)app.Value, ugcId.Value, ct), ct);
+    }
+
+    // Convert transport failures for both resolution paths while preserving caller cancellation
+    // and unexpected programming errors. A failed request must never manufacture a manifest.
+    private static async Task<Result<ManifestHandle, SteamError>> ResolveSafelyAsync(
+        Func<Task<Result<ManifestHandle, SteamError>>> resolve, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            var result = await resolve().ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            return result;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return Result<ManifestHandle, SteamError>.Fail(SteamError.Timeout);
+        }
+        catch (TimeoutException)
+        {
+            ct.ThrowIfCancellationRequested();
+            return Result<ManifestHandle, SteamError>.Fail(SteamError.Timeout);
+        }
+        catch (HttpRequestException)
+        {
+            ct.ThrowIfCancellationRequested();
+            return Result<ManifestHandle, SteamError>.Fail(SteamError.Network);
+        }
     }
 
     /// <summary>公共尾段：PICS 选 depot→key→code→CDN 服务器→auth→下载 manifest→映射。</summary>
@@ -276,10 +343,11 @@ public sealed class SteamKitCdnClient : ISteamCdnClient
         var service = client.GetHandler<SteamUnifiedMessages>()!.CreateService<PublishedFile>();
         var request = new CPublishedFile_GetDetails_Request { appid = appId, includechildren = true };
         request.publishedfileids.Add(new PublishedFileID(pubfile));
-        await using var pump = new CallbackPump(manager);
+        var pumpElapsed = Stopwatch.StartNew();
+        await using var pump = new CallbackPump(manager, ex => Diagnose("callback-pump", "fault", pumpElapsed, ex));
         var job = service.GetDetails(request);
         job.Timeout = TimeSpan.FromSeconds(60);
-        var response = await job;
+        var response = await AwaitResolveStageAsync("details", async () => await job, ct).ConfigureAwait(false);
         return response.Result != EResult.OK ? null
             : response.Body.publishedfiledetails.FirstOrDefault() is { } d ? MapDetails(d) : null;
     }
@@ -288,18 +356,19 @@ public sealed class SteamKitCdnClient : ISteamCdnClient
     {
         var (client, manager) = EnsureSession();
         var apps = client.GetHandler<SteamApps>()!;
-        await using var pump = new CallbackPump(manager);
+        var pumpElapsed = Stopwatch.StartNew();
+        await using var pump = new CallbackPump(manager, ex => Diagnose("callback-pump", "fault", pumpElapsed, ex));
 
         var tokenJob = apps.PICSGetAccessTokens(appId, null);
         tokenJob.Timeout = TimeSpan.FromSeconds(_timeoutSeconds);
-        var tokens = await tokenJob;
+        var tokens = await AwaitResolveStageAsync("pics-token", async () => await tokenJob, ct).ConfigureAwait(false);
 
         var request = new SteamApps.PICSRequest(appId);
         if (tokens.AppTokens.TryGetValue(appId, out var token)) request.AccessToken = token;
 
         var infoJob = apps.PICSGetProductInfo(request, null);
         infoJob.Timeout = TimeSpan.FromSeconds(_timeoutSeconds);
-        var info = await infoJob;
+        var info = await AwaitResolveStageAsync("pics-product", async () => await infoJob, ct).ConfigureAwait(false);
         var results = (IReadOnlyList<SteamApps.PICSProductInfoCallback>?)info?.Results
                       ?? Array.Empty<SteamApps.PICSProductInfoCallback>();
         foreach (var result in results)
@@ -314,10 +383,11 @@ public sealed class SteamKitCdnClient : ISteamCdnClient
     {
         var (client, manager) = EnsureSession();
         var apps = client.GetHandler<SteamApps>()!;
-        await using var pump = new CallbackPump(manager);
+        var pumpElapsed = Stopwatch.StartNew();
+        await using var pump = new CallbackPump(manager, ex => Diagnose("callback-pump", "fault", pumpElapsed, ex));
         var job = apps.GetDepotDecryptionKey(depotId, appId);
         job.Timeout = TimeSpan.FromSeconds(60);
-        var key = await job;
+        var key = await AwaitResolveStageAsync("depot-key", async () => await job, ct).ConfigureAwait(false);
         return key.Result == EResult.OK ? key.DepotKey : null;
     }
 
@@ -325,9 +395,10 @@ public sealed class SteamKitCdnClient : ISteamCdnClient
     {
         var (client, manager) = EnsureSession();
         var content = client.GetHandler<SteamContent>()!;
-        await using var pump = new CallbackPump(manager);
-        var auth = await content.GetCDNAuthToken(appId, depotId, host ?? string.Empty)
-            .WaitAsync(TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
+        var pumpElapsed = Stopwatch.StartNew();
+        await using var pump = new CallbackPump(manager, ex => Diagnose("callback-pump", "fault", pumpElapsed, ex));
+        var auth = await AwaitResolveStageAsync("cdn-auth", () => content.GetCDNAuthToken(appId, depotId, host ?? string.Empty)
+            .WaitAsync(TimeSpan.FromSeconds(60), ct), ct).ConfigureAwait(false);
         return auth.Result == EResult.OK ? auth.Token : null;
     }
 
@@ -335,9 +406,10 @@ public sealed class SteamKitCdnClient : ISteamCdnClient
     {
         var (client, manager) = EnsureSession();
         var content = client.GetHandler<SteamContent>()!;
-        await using var pump = new CallbackPump(manager);
-        var servers = await content.GetServersForSteamPipe(null, 20)
-            .WaitAsync(TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
+        var pumpElapsed = Stopwatch.StartNew();
+        await using var pump = new CallbackPump(manager, ex => Diagnose("callback-pump", "fault", pumpElapsed, ex));
+        var servers = await AwaitResolveStageAsync("server-list", () => content.GetServersForSteamPipe(null, 20)
+            .WaitAsync(TimeSpan.FromSeconds(60), ct), ct).ConfigureAwait(false);
         return servers.FirstOrDefault(s =>
             s.Protocol.ToString().Contains("Http", StringComparison.OrdinalIgnoreCase));
     }
@@ -346,9 +418,10 @@ public sealed class SteamKitCdnClient : ISteamCdnClient
     {
         var (client, manager) = EnsureSession();
         var content = client.GetHandler<SteamContent>()!;
-        await using var pump = new CallbackPump(manager);
-        return await content.GetManifestRequestCode(depotId, appId, manifestId, "public")
-            .WaitAsync(TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
+        var pumpElapsed = Stopwatch.StartNew();
+        await using var pump = new CallbackPump(manager, ex => Diagnose("callback-pump", "fault", pumpElapsed, ex));
+        return await AwaitResolveStageAsync("manifest-code", () => content.GetManifestRequestCode(depotId, appId, manifestId, "public")
+            .WaitAsync(TimeSpan.FromSeconds(60), ct), ct).ConfigureAwait(false);
     }
 
     private async Task<DepotManifest?> RealDownloadManifestAsync(
@@ -357,8 +430,8 @@ public sealed class SteamKitCdnClient : ISteamCdnClient
     {
         var (client, _) = EnsureSession();
         using var cdn = new Client(client);
-        return await cdn.DownloadManifestAsync(depotId, manifestId, requestCode, server!, depotKey, null, cdnAuth)
-            .WaitAsync(TimeSpan.FromSeconds(120), ct).ConfigureAwait(false);
+        return await AwaitResolveStageAsync("manifest-download", () => cdn.DownloadManifestAsync(depotId, manifestId, requestCode, server!, depotKey, null, cdnAuth)
+            .WaitAsync(TimeSpan.FromSeconds(120), ct), ct).ConfigureAwait(false);
     }
 
     private (SteamClient, CallbackManager) EnsureSession()
@@ -383,7 +456,7 @@ public sealed class SteamKitCdnClient : ISteamCdnClient
             f.FileName, f.TotalSize, Hex(f.FileHash),
             (f.Chunks ?? new()).Select(c => new ManifestChunk(
                 Hex(c.ChunkID), c.ChunkID ?? [], c.Checksum, c.Offset, c.CompressedLength, c.UncompressedLength))
-            .ToList())).ToList();
+            .ToList()) { IsDirectory = (f.Flags & EDepotFileFlag.Directory) != 0 }).ToList();
         return new ManifestHandle(appId, depotId, gid, fileUrl, files, m.TotalUncompressedSize);
     }
 
@@ -395,7 +468,13 @@ public sealed class SteamKitCdnClient : ISteamCdnClient
             FileUrl: string.IsNullOrEmpty(d.file_url) ? null : d.file_url,
             HContentFile: d.hcontent_file,
             IsCollection: d.file_type == (uint)EWorkshopFileType.Collection,
-            ChildIds: d.children.Select(c => c.publishedfileid).ToList());
+            ChildIds: d.children.Select(c => c.publishedfileid).ToList())
+        {
+            ConsumerAppId = d.ShouldSerializeconsumer_appid() ? d.consumer_appid : null,
+            RemoteSize = d.ShouldSerializefile_size() ? d.file_size : null,
+            RemoteUpdatedUtc = d.ShouldSerializetime_updated() && d.time_updated > 0
+                ? DateTimeOffset.FromUnixTimeSeconds(d.time_updated).UtcDateTime : null
+        };
 
     private static string Hex(byte[]? b) => b is null ? string.Empty : Convert.ToHexString(b).ToLowerInvariant();
 
@@ -406,7 +485,7 @@ public sealed class SteamKitCdnClient : ISteamCdnClient
         private readonly CancellationTokenSource _cts = new();
         private readonly Task _pump;
 
-        public CallbackPump(CallbackManager manager)
+        public CallbackPump(CallbackManager manager, Action<Exception>? diagnostic = null)
         {
             _manager = manager;
             _pump = Task.Run(() =>
@@ -415,7 +494,11 @@ public sealed class SteamKitCdnClient : ISteamCdnClient
                 {
                     try { _manager.RunWaitCallbacks(TimeSpan.FromMilliseconds(100)); }
                     catch (OperationCanceledException) { break; }
-                    catch { /* 回调级异常隔离（同 D3.2 纪律） */ }
+                    catch (Exception ex)
+                    {
+                        try { diagnostic?.Invoke(ex); } catch { }
+                        // Preserve existing callback isolation and public error classification.
+                    }
                 }
             }, _cts.Token);
         }

@@ -27,6 +27,19 @@ public sealed class PageTransitionOrchestrator
     private static readonly Phase[] ForwardOrder =
         { Phase.TextFade, Phase.TabDrawer, Phase.MainYield, Phase.DetailEnter };
 
+    /// <summary>
+    /// 球体→GameHub 前进相序（g_ia_plan §2.8.4 / R15 三点序；M-IA2 接线）：
+    /// 球后移虚化（MainYield，2D 透视近似=债#1：相机被 ApplyCameraTransform 逐帧覆盖，
+    /// 3D 相机退场不可行）先行→与文字左移虚化（TextFade）重叠 100ms→选项卡左抽
+    /// （TabDrawer）收尾→GameHub 进入（DetailEnter）。全产品 MainArea 唯一消费方=
+    /// 球体场景（SphereHomePage），零交叉影响。
+    /// </summary>
+    public static readonly Phase[] SphereForwardOrder =
+        { Phase.MainYield, Phase.TextFade, Phase.TabDrawer, Phase.DetailEnter };
+
+    /// <summary>R15 球后移 2D 透视近似终值（scale 1→0.85；起点值，日间门重标定对齐）。</summary>
+    private const double RetreatScale = 0.85;
+
     /// <summary>回程逆序（选项卡右拉→内容凝实=HomeReturn 逆放）。</summary>
     private static readonly Phase[] HomeReturnOrder =
         { Phase.TabDrawer, Phase.TextFade, Phase.MainYield };
@@ -45,12 +58,16 @@ public sealed class PageTransitionOrchestrator
     public IReadOnlyDictionary<Phase, double> FinalSnapshot => _final;
     private readonly Dictionary<Phase, double> _final = new();
 
-    /// <summary>启动前进编排（详情进入）。</summary>
-    public void StartForward(TransitionTargets targets, TransitionTimingProfile? profile = null)
+    /// <summary>
+    /// 启动前进编排（详情进入）。
+    /// <paramref name="order"/>=相序覆写（默认 <see cref="ForwardOrder"/>=零行为变更；
+    /// 球体→GameHub 传 <see cref="SphereForwardOrder"/>=§2.8.4 R15 三点序）。
+    /// </summary>
+    public void StartForward(TransitionTargets targets, TransitionTimingProfile? profile = null, Phase[]? order = null)
     {
         if (_state != TransitionState.Idle) Cancel();
         var p = profile ?? TransitionTimingProfile.DetailProfile;
-        BuildTimeline(ForwardOrder, p, targets);
+        BuildTimeline(order ?? ForwardOrder, p, targets);
         _state = TransitionState.ForwardExiting;
         _phaseIndex = -1;
         PlayNextPhase(targets);
@@ -133,20 +150,51 @@ public sealed class PageTransitionOrchestrator
             ? -40.0 : 0.0;
         var opacity = new DoubleAnimation(opacityFrom, opacityTo, TimeSpan.FromMilliseconds(step.DurationMs))
         { EasingFunction = new QuinticEase() };
-        EnsureTranslate(element);
+        // R15（M-IA2 接线）：MainYield=球后移虚化——债#1（HomeSphereControl.
+        // ApplyCameraTransform 逐帧覆盖相机常量）使 3D 相机退场不可行，以 2D
+        // TransformGroup（Scale+Translate，原点居中）近似「透视后移」；scale 1→
+        // RetreatScale 仅作用于 MainYield（全产品 MainArea 唯一消费方=球体场景）。
+        var isRetreat = step.Phase == Phase.MainYield;
+        var translatePath = isRetreat
+            ? "(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.Y)"
+            : "(UIElement.RenderTransform).(TranslateTransform.Y)";
+        if (isRetreat) EnsureRetreatTransform(element); else EnsureTranslate(element);
         var translate = new DoubleAnimation(translateFrom, translateTo, TimeSpan.FromMilliseconds(step.DurationMs))
         { EasingFunction = new QuinticEase() };
         Storyboard.SetTarget(opacity, element);
         Storyboard.SetTargetProperty(opacity, new PropertyPath(UIElement.OpacityProperty));
         Storyboard.SetTarget(translate, element);
-        Storyboard.SetTargetProperty(translate, new PropertyPath("(UIElement.RenderTransform).(TranslateTransform.Y)"));
+        Storyboard.SetTargetProperty(translate, new PropertyPath(translatePath));
         sb.Children.Add(opacity);
         sb.Children.Add(translate);
+        if (isRetreat)
+        {
+            var scaleX = new DoubleAnimation(1.0, RetreatScale, TimeSpan.FromMilliseconds(step.DurationMs))
+            { EasingFunction = new QuinticEase() };
+            var scaleY = new DoubleAnimation(1.0, RetreatScale, TimeSpan.FromMilliseconds(step.DurationMs))
+            { EasingFunction = new QuinticEase() };
+            Storyboard.SetTarget(scaleX, element);
+            Storyboard.SetTargetProperty(scaleX, new PropertyPath("(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleX)"));
+            Storyboard.SetTarget(scaleY, element);
+            Storyboard.SetTargetProperty(scaleY, new PropertyPath("(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleY)"));
+            sb.Children.Add(scaleX);
+            sb.Children.Add(scaleY);
+        }
         sb.Completed += (_, _) =>
         {
             // A7 终态钉死（防中间帧采样误判）
             element.Opacity = opacityTo;
-            ((TranslateTransform)element.RenderTransform).Y = translateTo;
+            if (isRetreat)
+            {
+                var group = (TransformGroup)element.RenderTransform;
+                ((TranslateTransform)group.Children[1]).Y = translateTo;
+                ((ScaleTransform)group.Children[0]).ScaleX = RetreatScale;
+                ((ScaleTransform)group.Children[0]).ScaleY = RetreatScale;
+            }
+            else
+            {
+                ((TranslateTransform)element.RenderTransform).Y = translateTo;
+            }
             _final[step.Phase] = opacityTo;
             PlayNextPhase(targets);
         };
@@ -157,6 +205,21 @@ public sealed class PageTransitionOrchestrator
     {
         if (fe.RenderTransform is TranslateTransform) return;
         fe.RenderTransform = new TranslateTransform();
+    }
+
+    /// <summary>后移变换（R15：Scale+Translate 组，原点居中=2D 透视后移近似）。</summary>
+    private static void EnsureRetreatTransform(FrameworkElement fe)
+    {
+        if (fe.RenderTransform is TransformGroup tg
+            && tg.Children.Count == 2
+            && tg.Children[0] is ScaleTransform
+            && tg.Children[1] is TranslateTransform)
+            return; // 已就位（重入幂等）
+        fe.RenderTransform = new TransformGroup
+        {
+            Children = { new ScaleTransform(), new TranslateTransform() },
+        };
+        fe.RenderTransformOrigin = new Point(0.5, 0.5);
     }
 }
 
@@ -187,9 +250,14 @@ public sealed class TransitionTimingProfile
     public static readonly TransitionTimingProfile DetailProfile = new(
         textFade: (200, 0), tabDrawer: (200, 100), mainYield: (150, 0), detailEnter: (250, 0));
 
-    /// <summary>§2.8.4 球体主页退场剖面（起点值；t54 落地后复核）。</summary>
+    /// <summary>
+    /// §2.8.4 球体→GameHub 退场剖面（M-IA2 接线=R15 三点序起点值）：
+    /// 球后移虚化 250→文字左移 200（重叠 100）→选项卡左抽 200→GameHub 进入 250。
+    /// ⚠️[参数待重标定] 10-11 日间门：球体→主页过场截图读图复核（等级 3）+几何量化
+    /// 断言（等级 5）后对齐（相机逐帧覆盖=债#1，2D 近似口径；110/30ms 切页基线同源）。
+    /// </summary>
     public static readonly TransitionTimingProfile SphereProfile = new(
-        textFade: (200, 100), tabDrawer: (200, 0), mainYield: (0, 0), detailEnter: (0, 0));
+        textFade: (200, 100), tabDrawer: (200, 0), mainYield: (250, 0), detailEnter: (250, 0));
 
     private readonly Dictionary<PageTransitionOrchestrator.Phase, (double durationMs, double overlapMs)> _map;
 

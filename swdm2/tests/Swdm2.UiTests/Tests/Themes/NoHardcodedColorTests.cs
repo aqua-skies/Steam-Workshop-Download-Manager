@@ -15,8 +15,7 @@ namespace Swdm2.UiTests.Tests.Themes;
 /// </summary>
 public sealed class NoHardcodedColorTests
 {
-    private static readonly string AppRoot = Path.GetFullPath(Path.Combine(
-        AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "Swdm2.App"));
+    private static readonly string AppRoot = TestProjectPaths.AppSource;
 
     // 引号内的 #hex 属性值（WPF 颜色字面量的唯一合法形态）
     private static readonly Regex HexColorPattern =

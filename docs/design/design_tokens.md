@@ -1,4 +1,5 @@
 # SWDM 视觉设计令牌（Design Tokens）· v1.0
+> 【状态标注 · 2026-10-10 docs-lead】降级=本文档 QSS 令牌体系（对应 swdm/resources/qss/*.qss + swdm/gui/design_system.py，1.x 路径）已被 `swdm2\docs\visual_system_2.0.md`（v1.4 §1.2 亮/暗 21 令牌全表+WCAG 实算）取代，仅作 1.x 历史设计记录；现行规范以 swdm2\docs\ 下五件套规格为准（见 swdm2\docs\plan_2.1\DEV_PLAN_2.1.md v1.1）
 
 > 对标：PCL2（Plain Craft Launcher 2）皮肤质感 · DeepSeek Harness 皮肤质感 · Steam 社区页面
 > 状态：1.4.2 起为 **QSS 2.0 基线**；文档与 `swdm/resources/qss/*.qss`、`swdm/gui/design_system.py` 一一对应。

@@ -28,7 +28,7 @@ public sealed class AppLaunchSmokeTests
         {
             var window = Retry.WhileNull(
                 () => automation.GetDesktop()
-                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell"))?.AsWindow(),
+                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell").And(cf.ByProcessId(app.ProcessId)))?.AsWindow(),
                 TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.2)).Result;
 
             Assert.NotNull(window);

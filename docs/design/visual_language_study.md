@@ -1,4 +1,5 @@
 # PCL2 视觉语言研究 + 各技术栈美观实现路径
+> 【状态标注 · 2026-10-10 docs-lead】降级=本文档「PySide6/QSS 实现路径」与 1.4.2 视觉试点定位已被 `swdm2\docs\visual_system_2.0.md` 取代，仅作历史设计记录；§7 PCL2 源码实测数值仍为该规格依据之一，**引用数值一律以 visual_system_2.0.md v1.4 为准**；现行规范以 swdm2\docs\ 下五件套规格为准（见 swdm2\docs\plan_2.1\DEV_PLAN_2.1.md v1.1）
 
 > 对象：Plain Craft Launcher 2（Meloong-Git/PCL，WPF/.NET，main 分支 2026-10-02 快照）
 > 姊妹文档：`docs/design/design_tokens.md`（t4 设计令牌 v1.0，PCL2 实测值已沉淀进令牌）

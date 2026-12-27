@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.RegularExpressions;
 using Serilog.Events;
 using Serilog.Formatting;
 using Serilog.Formatting.Display;
@@ -13,7 +14,7 @@ namespace Swdm2.App.Logging;
 /// 两层防线：
 /// 1. **属性名维度**：结构化属性名为 password/token/account 等 → 值替换 <c>***</c>，再渲染模板；
 /// 2. **文本维度**：渲染结果再过 <see cref="IRedactionPolicy"/>（键值标记/Bearer/邮箱），兜底手工拼接泄漏。
-/// 例外边界：异常消息按原样经 <c>{Exception}</c> 输出——消息纪律由抛出方负责（D1.4 CredentialStoreException 模式）。
+/// 最终格式化输出（包括嵌套异常及堆栈）也统一脱敏，不存在异常尾巴明文旁路。
 /// </summary>
 public sealed class RedactingTextFormatter : ITextFormatter
 {
@@ -28,6 +29,11 @@ public sealed class RedactingTextFormatter : ITextFormatter
 
     private readonly ITextFormatter _inner;
     private readonly IRedactionPolicy _policy;
+    private static readonly Regex UriUserInfo = new(@"(?<scheme>https?://)[^\s/@]+@",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex ExtraSecret = new(
+        @"(?<key>guard[_-]?code|account(?:name)?|session(?:id)?|cookie|authorization)(?<sep>\s*[""']?[:=：]\s*)(""[^""]*""|'[^']*'|[^\s;,\]}>]+)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <param name="inner">实际输出格式化器（如 <see cref="MessageTemplateTextFormatter"/>）。</param>
     public RedactingTextFormatter(ITextFormatter inner, IRedactionPolicy policy)
@@ -48,7 +54,7 @@ public sealed class RedactingTextFormatter : ITextFormatter
         {
             sanitized[property.Key] = IsSecretPropertyName(property.Key)
                 ? new ScalarValue("***")
-                : property.Value;
+                : Sanitize(property.Value);
         }
 
         // 渲染（模板 + 已脱敏属性）
@@ -68,16 +74,33 @@ public sealed class RedactingTextFormatter : ITextFormatter
         var redactedEvent = new LogEvent(
             logEvent.Timestamp,
             logEvent.Level,
-            logEvent.Exception, // 例外边界：异常对象按原样（消息纪律由抛出方负责，见类注释）
+            logEvent.Exception,
             BuildTextTemplate(redactedText),
             properties: Enumerable.Empty<LogEventProperty>());
 
-        _inner.Format(redactedEvent, output);
+        using var buffer = new StringWriter();
+        _inner.Format(redactedEvent, buffer);
+        var final = _policy.Redact(UriUserInfo.Replace(buffer.ToString(), "${scheme}***@"));
+        final = ExtraSecret.Replace(final, "${key}${sep}***");
+        output.Write(_policy.Redact(final));
     }
 
     /// <summary>把已脱敏文本包装成可正确渲染的模板（单 LiteralToken——Render 走 token 流，空 tokens 会渲染出空串）。</summary>
     private static MessageTemplate BuildTextTemplate(string text)
         => new(text, new MessageTemplateToken[] { new TextToken(text) });
+
+    private static LogEventPropertyValue Sanitize(LogEventPropertyValue value) => value switch
+    {
+        StructureValue structure => new StructureValue(structure.Properties.Select(property =>
+            new LogEventProperty(property.Name, IsSecretPropertyName(property.Name)
+                ? new ScalarValue("***") : Sanitize(property.Value))), structure.TypeTag),
+        SequenceValue sequence => new SequenceValue(sequence.Elements.Select(Sanitize)),
+        DictionaryValue dictionary => new DictionaryValue(dictionary.Elements.Select(pair =>
+            new KeyValuePair<ScalarValue, LogEventPropertyValue>(pair.Key,
+                pair.Key.Value is string key && IsSecretPropertyName(key)
+                    ? new ScalarValue("***") : Sanitize(pair.Value)))),
+        _ => value
+    };
 
     private static bool IsSecretPropertyName(string name)
         => SecretPropertyNames.Contains(name)

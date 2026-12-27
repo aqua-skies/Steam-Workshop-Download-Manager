@@ -1,7 +1,7 @@
 namespace Swdm2.Core.Paths;
 
 /// <summary>
-/// 根目录模式。C3：便携=exe 同级目录（可整目录迁移）；安装=%APPDATA%\SWDM（Velopack 安装位置可迁移）。
+/// 根目录模式。C3：flat 便携=exe 同级；Velopack ZIP=便携根（current 外，可整目录迁移）；安装=%APPDATA%\SWDM。
 /// </summary>
 public enum PathMode
 {

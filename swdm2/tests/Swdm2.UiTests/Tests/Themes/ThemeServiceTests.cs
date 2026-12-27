@@ -23,6 +23,18 @@ public sealed class ThemeServiceTests
     }
 
     [WpfFact]
+    public void Default_Is_Blue_Black_And_Manual_Light_Can_Be_Selected()
+    {
+        var svc = new ThemeService();
+        Assert.Equal(SwdmTheme.Dark, svc.Current);
+        Assert.Equal(SwdmTheme.Dark, svc.ResolvedTheme);
+        svc.Apply(SwdmTheme.Light);
+        Assert.Equal(SwdmTheme.Light, svc.Current);
+        Assert.Equal(SwdmTheme.Light, svc.ResolvedTheme);
+        AssertThemeEntry("Light.xaml");
+    }
+
+    [WpfFact]
     public void Apply_Swaps_Theme_Dictionary_Entry()
     {
         var svc = new ThemeService();
@@ -40,15 +52,17 @@ public sealed class ThemeServiceTests
     public void Apply_Resolves_DynamicResource_Immediately()
     {
         // 换字典后资源树立即反映新主题值（DynamicResource 重应用的前提条件）
-        // v1.4 配色A：薄荷夜 #0D1511 / 薄荷清晨 #F6FBF7
         var svc = new ThemeService();
         svc.Apply(SwdmTheme.Dark);
-        Assert.Equal(Color.FromRgb(0x0D, 0x15, 0x11),
-            (Color)Application.Current.Resources["swdm-SurfaceCanvasColor"]);
+        var dark = (Color)Application.Current.Resources["swdm-SurfaceCanvasColor"];
+        Assert.True(dark.B > dark.R && dark.R < 32);
+        var accent = (Color)Application.Current.Resources["swdm-Accent500Color"];
 
         svc.Apply(SwdmTheme.Light);
-        Assert.Equal(Color.FromRgb(0xF6, 0xFB, 0xF7),
-            (Color)Application.Current.Resources["swdm-SurfaceCanvasColor"]);
+        var light = (Color)Application.Current.Resources["swdm-SurfaceCanvasColor"];
+        Assert.True(light.B > light.R && light.R > 220);
+        Assert.NotEqual(dark, light);
+        Assert.Equal(accent, (Color)Application.Current.Resources["swdm-Accent500Color"]);
     }
 
     [WpfFact]
@@ -62,9 +76,8 @@ public sealed class ThemeServiceTests
 
         var themeEntries = Application.Current.Resources.MergedDictionaries
             .Where(d => d.Source is not null
-                        && d.Source.OriginalString.Contains("Ui/Themes/")
-                        && !d.Source.OriginalString.EndsWith("Common.xaml")
-                        && !d.Source.OriginalString.EndsWith("Accent.xaml"))
+                        && (d.Source.OriginalString.EndsWith("/Dark.xaml")
+                            || d.Source.OriginalString.EndsWith("/Light.xaml")))
             .ToList();
         Assert.Single(themeEntries);
     }
@@ -83,9 +96,8 @@ public sealed class ThemeServiceTests
     {
         var entry = Application.Current.Resources.MergedDictionaries
             .FirstOrDefault(d => d.Source is not null
-                                 && d.Source.OriginalString.Contains("Ui/Themes/")
-                                 && !d.Source.OriginalString.EndsWith("Common.xaml")
-                                 && !d.Source.OriginalString.EndsWith("Accent.xaml"));
+                                 && (d.Source.OriginalString.EndsWith("/Dark.xaml")
+                                     || d.Source.OriginalString.EndsWith("/Light.xaml")));
         Assert.NotNull(entry);
         Assert.EndsWith(expectedFileName, entry!.Source!.OriginalString);
     }

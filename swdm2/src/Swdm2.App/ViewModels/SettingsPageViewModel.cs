@@ -1,17 +1,17 @@
-using System.IO;
+﻿using System.IO;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Collections.Generic;
 using Swdm2.Core.Domain;
 using Swdm2.App.Games;
 using Swdm2.Steam.Web;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Input;
 using Swdm2.App.Boot;
 using Swdm2.App.Updates;
 using Swdm2.App.Connectivity;
 using Swdm2.App.Ui.Themes;
+using Swdm2.App.Ui.Controls;
 using Swdm2.Core.Options;
 using Swdm2.Core.Paths;
 
@@ -21,8 +21,9 @@ namespace Swdm2.App.ViewModels;
 /// 设置页 VM(D5.18;t2 v1.4 §D5.8 分组规格）:
 /// - 分组=账号/SteamCMD/网络（代理模式下拉+A2 抽屉 Custom 输入+必填校验）/
 ///   外观（主题切换即时预览）/高级（节流/并发/退避起点值）
-/// - 保存=写 JSON 到 IPathService.ConfigFile(SwdmConfiguration reloadOnChange
-///   叠加=IOptionsMonitor 热更新）+SwitchProxyModeAsync 重探（t48 契约）
+/// - 保存=S0.1 ConfigStore 节级 merge 写 IPathService.ConfigFile（Steam/Appearance
+///   各自落节，DefaultGame 等他节原样保留=交错序列重启不互擦；写失败显式提示）
+///   +仅有效代理变更时 SwitchProxyModeAsync 重探；外观保存即时完成
 /// - 主题即时预览=ThemeService.Apply 立即换皮（A4 无闪烁换 MergedDictionaries）
 /// - Custom 校验=空白 URL 拒绝保存+提示（诚实不造假）
 /// </summary>
@@ -33,10 +34,16 @@ public sealed class SettingsPageViewModel : ViewModelBase
     private readonly ThemeService _themeService;
     // D6.3: 升级服务（Velopack UpdateManager 封装）
     private readonly UpdateService? _updates;
+    private bool _applyingUpdate;
+    private bool _isSaving;
+    private long _editGeneration;
+    private readonly string _startupSteamCmdPath;
+    private readonly string _startupAccountName;
 
     private ProxyMode _proxyMode = ProxyMode.SystemProxy;
     private string _customProxyUrl = string.Empty;
     private SwdmTheme _theme = SwdmTheme.Dark;
+    private bool _reducedMotion;
     private string _validationMessage = string.Empty;
     private bool _customPanelVisible;
     private string _userName = string.Empty;
@@ -47,6 +54,8 @@ public sealed class SettingsPageViewModel : ViewModelBase
     private string _gameSearchHint = string.Empty;
     private readonly IStoreSearchClient? _storeSearch;
     private readonly DefaultGameService? _defaultGame;
+    // S0.1: 配置统一单写者（null=本地按 _paths 构造，语义等价=无状态节级原子写）
+    private readonly Configuration.ConfigStore? _configStore;
     private System.Windows.Threading.DispatcherTimer? _gameDebounce;
     private CancellationTokenSource? _gameCts;
 
@@ -59,7 +68,7 @@ public sealed class SettingsPageViewModel : ViewModelBase
             {
                 // A2 抽屉：Custom 模式展开输入区（SlideDown 300ms 由 view 触发）
                 CustomPanelVisible = value == ProxyMode.Custom;
-                ValidationMessage = string.Empty;
+                MarkEdited();
                 RaisePropertyChanged(nameof(ProxyModeIndex));
                 RaisePropertyChanged(nameof(CustomPanelVisibility));
             }
@@ -69,7 +78,7 @@ public sealed class SettingsPageViewModel : ViewModelBase
     public string CustomProxyUrl
     {
         get => _customProxyUrl;
-        set { SetProperty(ref _customProxyUrl, value); ValidationMessage = string.Empty; }
+        set { if (SetProperty(ref _customProxyUrl, value)) MarkEdited(); }
     }
 
     /// <summary>主题（即时预览：选择即 Apply;A4 换皮无闪烁）。</summary>
@@ -80,10 +89,24 @@ public sealed class SettingsPageViewModel : ViewModelBase
         {
             if (SetProperty(ref _theme, value))
             {
+                MarkEdited(preview: true);
                 _themeService.Apply(value); // 即时预览（保存落盘前视觉已变）
                 RaisePropertyChanged(nameof(ThemeIsLight));
                 RaisePropertyChanged(nameof(ThemeIsDark));
                 RaisePropertyChanged(nameof(ThemeIsFollowSystem));
+            }
+        }
+    }
+
+    public bool ReducedMotion
+    {
+        get => _reducedMotion;
+        set
+        {
+            if (SetProperty(ref _reducedMotion, value))
+            {
+                MotionPreferences.UserReducedMotion = value;
+                MarkEdited(preview: true);
             }
         }
     }
@@ -134,17 +157,33 @@ public sealed class SettingsPageViewModel : ViewModelBase
         set => SetProperty(ref _validationMessage, value);
     }
 
+    public bool IsSaving
+    {
+        get => _isSaving;
+        private set
+        {
+            if (!SetProperty(ref _isSaving, value)) return;
+            RaisePropertyChanged(nameof(CanSave));
+            RaisePropertyChanged(nameof(SaveButtonText));
+            CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    public bool CanSave => !IsSaving;
+    public string SaveButtonText => IsSaving ? "正在保存…" : "保存设置";
+
     public string UserName
     {
         get => _userName;
-        set => SetProperty(ref _userName, value);
+        set { if (SetProperty(ref _userName, value)) MarkEdited(); }
     }
 
     public string SteamCmdDirectory
     {
         get => _steamCmdDirectory;
-        set => SetProperty(ref _steamCmdDirectory, value);
+        set { if (SetProperty(ref _steamCmdDirectory, value)) MarkEdited(); }
     }
+    public string ActiveSteamCmdPath => Path.Combine(_paths.SteamCmdDirectory, "steamcmd.exe");
 
     /// <summary>保存=持久化 JSON+重探代理（t48 契约）。</summary>
     public ICommand SaveCommand { get; }
@@ -198,7 +237,7 @@ public sealed class SettingsPageViewModel : ViewModelBase
 
     /// <summary>已绑定显示文本（未绑定=空态引导）。</summary>
     public string BoundGameDisplay => _defaultGame?.Current is { } g
-        ? $"{g.Title} (AppId {g.AppId})" : "未绑定（搜索并选择游戏后保存）";
+        ? $"{g.Title} (AppId {g.AppId})" + (_defaultGame.PersistenceError is not null ? " · 本次会话有效，尚未保存" : string.Empty) : "未绑定（搜索并选择游戏后保存）";
 
     /// <summary>sample 离线兜底显式标注（搜索源说明）。</summary>
     public string GameSourceNote => _storeSearch is null
@@ -270,16 +309,21 @@ public sealed class SettingsPageViewModel : ViewModelBase
         IUpdateManager? updateManager = null,
         string? releasesFeedUrl = null,
         IStoreSearchClient? storeSearch = null,
-        DefaultGameService? defaultGame = null)
+        DefaultGameService? defaultGame = null,
+        Configuration.ConfigStore? configStore = null)
     {
         _paths = paths ?? throw new ArgumentNullException(nameof(paths));
         _connectivity = connectivity ?? throw new ArgumentNullException(nameof(connectivity));
         _themeService = themeService ?? throw new ArgumentNullException(nameof(themeService));
+        _configStore = configStore;
 
         // D6.3:升级服务（可注入桩测试；默认=上溯本地 artifacts feed(t60 实测通道；
         // Velopack 安装环境=update.exe 同级 feed，GitHub Releases 于 D7 发布期配置化）
         _storeSearch = storeSearch;
         _defaultGame = defaultGame;
+        if (defaultGame is not null)
+            System.ComponentModel.PropertyChangedEventManager.AddHandler(defaultGame,
+                DefaultGameChanged, string.Empty);
         _gameDebounce = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
         _gameDebounce.Tick += OnGameDebounceTick;
         _updates = new UpdateService(
@@ -292,43 +336,100 @@ public sealed class SettingsPageViewModel : ViewModelBase
             _customProxyUrl = steamOptions.CustomProxyUrl ?? string.Empty;
             CustomPanelVisible = _proxyMode == ProxyMode.Custom;
         }
-        _steamCmdDirectory = Path.Combine(paths.SteamCmdDirectory, "steamcmd.exe");
+        _steamCmdDirectory = steamOptions?.SteamCmdPath ?? string.Empty;
+        _userName = steamOptions?.AccountName ?? string.Empty;
+        _startupSteamCmdPath = _steamCmdDirectory.Trim();
+        _startupAccountName = _userName.Trim();
         _theme = _themeService.Current;
+        // Restore before the shell creates its window; absent/invalid legacy data keeps the default.
+        var appearance = (_configStore ?? new Configuration.ConfigStore(_paths))
+            .ReadSection<AppearanceSettings>("Appearance");
+        _reducedMotion = appearance.IsOk && appearance.Value?.ReducedMotion == true;
+        MotionPreferences.UserReducedMotion = _reducedMotion;
+        if (appearance.IsOk && appearance.Value?.Theme is { } savedTheme
+            && Enum.TryParse<SwdmTheme>(savedTheme, ignoreCase: true, out var restoredTheme)
+            && Enum.IsDefined(restoredTheme))
+        {
+            _themeService.Apply(restoredTheme);
+            _theme = _themeService.Current;
+        }
 
-        SaveCommand = new RelayCommand(async () => await SaveAsync()); // 校验在 Save 内
+        SaveCommand = new RelayCommand(async () => await SaveAsync(), () => CanSave); // 校验在 Save 内
 
         // D6.3:升级流程命令（转发 UpdateService 状态机；UI 进度/消息经 mirror 属性）
         CheckUpdateCommand = new RelayCommand(async () =>
         {
-            if (_updates is null) return;
-            await _updates.CheckAsync();
-            RaiseUpdateMirrors();
-        });
+            if (!CanCheckUpdate) return;
+            await _updates!.CheckAsync();
+        }, () => CanCheckUpdate);
         DownloadUpdateCommand = new RelayCommand(async () =>
         {
-            if (_updates is null) return;
-            await _updates.DownloadAsync();
-            RaiseUpdateMirrors();
-        });
+            if (!CanDownloadUpdate) return;
+            await _updates!.DownloadAsync();
+        }, () => CanDownloadUpdate);
         ApplyUpdateCommand = new RelayCommand(async () =>
         {
-            if (_updates is null) return;
-            await _updates.ApplyAsync();
+            if (!CanApplyUpdate) return;
+            _applyingUpdate = true;
             RaiseUpdateMirrors();
-        });
+            try { await _updates!.ApplyAsync(); }
+            finally
+            {
+                _applyingUpdate = false;
+                RaiseUpdateMirrors();
+            }
+        }, () => CanApplyUpdate);
+        System.ComponentModel.PropertyChangedEventManager.AddHandler(_updates,
+            UpdateServiceChanged, string.Empty);
 
-        // D5.20c/t64:选中候选=绑定默认游戏（持久化+主页即时响应）
+        // D5.20c/t64:选中候选=绑定默认游戏（持久化+主页即时响应；
+        // S0.1: 绑定写失败=Result 错误态显式提示，不静默吞）
         SelectGameCommand = new RelayCommand(obj =>
         {
             if (obj is not GameInfo g || _defaultGame is null) return;
-            _defaultGame.Bind(_paths, new BoundGame(g.Id.Value, g.Name, null)); // IconUrl 待 D6 图标源
+            var bindResult = _defaultGame.Bind(_paths, new BoundGame(g.Id.Value, g.Name, null)); // IconUrl 待 D6 图标源
             GameSearchTerm = string.Empty;
             GameSuggestions.Clear();
             RaisePropertyChanged(nameof(BoundGame));
             RaisePropertyChanged(nameof(BoundGameDisplay));
-            ValidationMessage = $"已绑定默认游戏：{g.Name}";
+            ValidationMessage = bindResult.IsOk
+                ? $"已绑定默认游戏：{g.Name}"
+                : $"绑定失败：配置写入失败（{bindResult.Error}）"; // S0.1 写失败对用户可见
         });
     }
+
+    private bool _hasBindingPersistenceError;
+    private void DefaultGameChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is not (nameof(DefaultGameService.Current) or nameof(DefaultGameService.PersistenceError) or null or "")) return;
+        RaisePropertyChanged(nameof(BoundGame));
+        RaisePropertyChanged(nameof(BoundGameDisplay));
+        if (_defaultGame?.PersistenceError is { } error)
+        {
+            _hasBindingPersistenceError = true;
+            ValidationMessage = $"默认游戏仅在本次会话生效，配置保存失败（{error}），请选择同一游戏重试。";
+        }
+        else if (_hasBindingPersistenceError)
+        {
+            _hasBindingPersistenceError = false;
+            ValidationMessage = $"已保存默认游戏：{_defaultGame?.Current?.Title}";
+        }
+    }
+
+    private sealed class AppearanceSettings
+    {
+        public AppearanceSettings() { }
+        public string? Theme { get; set; }
+        public bool ReducedMotion { get; set; }
+    }
+
+    private bool CanCheckUpdate => !_applyingUpdate && _updates is
+        { CanCheck: true, State: not UpdateService.UpdateState.OverwriteInstall };
+    private bool CanDownloadUpdate => !_applyingUpdate && _updates is { CanDownload: true };
+    private bool CanApplyUpdate => !_applyingUpdate && _updates is { CanApply: true };
+
+    private void UpdateServiceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        => RaiseUpdateMirrors();
 
     /// <summary>D6.3:UpdateService 状态变化后镜像属性刷新（消息/进度/可见性）。</summary>
     private void RaiseUpdateMirrors()
@@ -337,53 +438,120 @@ public sealed class SettingsPageViewModel : ViewModelBase
         RaisePropertyChanged(nameof(UpdateDownloadProgress));
         RaisePropertyChanged(nameof(UpdateProgressVisibility));
         RaisePropertyChanged(nameof(UpdateOverwriteHintVisibility));
+        CommandManager.InvalidateRequerySuggested();
     }
 
-    /// <summary>保存：校验→写 JSON→重探（端点/代理）。</summary>
-    public async Task SaveAsync()
+    /// <summary>保存提交快照；仅有效代理变更时重探，已落盘与网络探测结果分别反馈。</summary>
+    public async Task SaveAsync(CancellationToken ct = default)
     {
+        if (IsSaving) return;
+        IsSaving = true;
+        var submittedGeneration = _editGeneration;
+        var configurationSaved = false;
+        var savedMessage = "设置已保存。";
+        string SaveFeedback() => submittedGeneration == _editGeneration
+            ? savedMessage
+            : "先前提交的设置已保存；当前仍有未保存的修改。" + savedMessage["设置已保存。".Length..];
+        try
+        {
+        ct.ThrowIfCancellationRequested();
+        var proxyMode = ProxyMode;
+        var customProxyUrl = string.IsNullOrWhiteSpace(CustomProxyUrl) ? null : CustomProxyUrl.Trim();
+        var theme = Theme;
+        var reducedMotion = ReducedMotion;
         // Custom 必填校验（t57 契约；失败=提示不保存）
-        if (ProxyMode == ProxyMode.Custom && string.IsNullOrWhiteSpace(CustomProxyUrl))
+        if (proxyMode == ProxyMode.Custom && customProxyUrl is null)
         {
             ValidationMessage = "自定义代理 URL 必填（Custom 模式）";
             return;
         }
-        if (ProxyMode == ProxyMode.Custom && !Uri.TryCreate(CustomProxyUrl, UriKind.Absolute, out _))
+        if (proxyMode == ProxyMode.Custom && !Uri.TryCreate(customProxyUrl, UriKind.Absolute, out _))
         {
             ValidationMessage = "自定义代理 URL 格式无效（如 http://127.0.0.1:7897）";
             return;
         }
-
-        try
+        var exePath = SteamCmdDirectory.Trim();
+        if (exePath.Length > 0 && (!Path.IsPathFullyQualified(exePath)
+            || exePath.Any(c => c > 127) || !File.Exists(exePath)))
         {
-            // 主题即时预览已 Apply;持久化=JSON 写 ConfigFile
-            var payload = new
+            ValidationMessage = "SteamCMD 路径须为已存在的 steamcmd.exe 绝对路径，且路径只能包含英文字符（ASCII）。留空使用自动部署。";
+            return;
+        }
+        var account = UserName.Trim();
+        if (account.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c is '+' or '"'))
+        {
+            ValidationMessage = "Steam 账号只能填写登录用户名，不包含空白、命令或密码；留空使用匿名下载。";
+            return;
+        }
+
+            // S0.1: 统一单写者节级 merge 落盘（DefaultGame 等其他节原样保留=交错序列重启不互擦；
+            // 写失败=Result 错误态显式提示，不静默吞）
+            var store = _configStore ?? new Configuration.ConfigStore(_paths);
+            var steamWrite = store.UpdateSection("Steam", new
             {
-                Steam = new
-                {
-                    Proxy = ProxyMode.ToString(),
-                    CustomProxyUrl = string.IsNullOrWhiteSpace(CustomProxyUrl) ? null : CustomProxyUrl.Trim(),
-                },
-                Appearance = new { Theme = Theme.ToString() },
-            };
-            var json = JsonSerializer.Serialize(payload, new JsonSerializerOptions
-            {
-                WriteIndented = true,
-                Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+                Proxy = proxyMode.ToString(),
+                CustomProxyUrl = customProxyUrl,
+                SteamCmdPath = exePath.Length == 0 ? null : exePath,
+                AccountName = account.Length == 0 ? null : account,
             });
-            Directory.CreateDirectory(Path.GetDirectoryName(_paths.ConfigFile)!);
-            File.WriteAllText(_paths.ConfigFile, json); // reloadOnChange=IOptionsMonitor 热更
+            if (!steamWrite.IsOk)
+            {
+                ValidationMessage = $"保存失败：配置写入失败（{steamWrite.Error}）";
+                return;
+            }
+            var appearanceWrite = store.UpdateSection("Appearance", new { Theme = theme.ToString(), ReducedMotion = reducedMotion });
+            if (!appearanceWrite.IsOk)
+            {
+                ValidationMessage = $"保存失败：配置写入失败（{appearanceWrite.Error}）";
+                return;
+            }
 
-            // 重探（t48 契约：端点/代理；Custom 必填其内再守一次）
-            await _connectivity.SwitchProxyModeAsync(ProxyMode,
-                ProxyMode == ProxyMode.Custom ? CustomProxyUrl.Trim() : null);
+            configurationSaved = true;
+            var restartChanges = new List<string>();
+            if (!string.Equals(exePath, _startupSteamCmdPath, StringComparison.OrdinalIgnoreCase))
+                restartChanges.Add("SteamCMD 路径");
+            if (!string.Equals(account, _startupAccountName, StringComparison.OrdinalIgnoreCase))
+                restartChanges.Add("账号");
+            if (restartChanges.Count > 0)
+                savedMessage += string.Join("和", restartChanges) + "将在重启后生效。";
 
-            ValidationMessage = "已保存并重新探测端点";
+            // Compare against the live effective proxy, including changes made outside this page.
+            if (proxyMode != _connectivity.CurrentProxyMode
+                || (proxyMode == ProxyMode.Custom && !SameProxyAddress(customProxyUrl, _connectivity.CustomProxyUrl)))
+            {
+                ValidationMessage = SaveFeedback() + "正在重新探测代理连接…";
+                await _connectivity.SwitchProxyModeAsync(proxyMode,
+                    proxyMode == ProxyMode.Custom ? customProxyUrl : null, ct);
+            }
+            ValidationMessage = SaveFeedback();
+        }
+        catch (OperationCanceledException)
+        {
+            ValidationMessage = configurationSaved
+                ? SaveFeedback() + "网络重新探测已取消，可在状态栏刷新。" : "保存已取消。";
         }
         catch (Exception ex)
         {
-            ValidationMessage = $"保存失败：{ex.GetType().Name}"; // 诚实不吞
+            ValidationMessage = configurationSaved
+                ? SaveFeedback() + $"代理重新探测失败（{ex.GetType().Name}），可在状态栏刷新。"
+                : $"保存失败：{ex.GetType().Name}";
         }
+        finally { IsSaving = false; }
+    }
+
+    private void MarkEdited(bool preview = false)
+    {
+        _editGeneration++;
+        ValidationMessage = preview ? "外观已预览，修改尚未保存。" : "修改尚未保存。";
+    }
+
+    private static bool SameProxyAddress(string? first, string? second)
+    {
+        first = first?.Trim();
+        second = second?.Trim();
+        if (string.Equals(first, second, StringComparison.Ordinal)) return true;
+        return Uri.TryCreate(first, UriKind.Absolute, out var firstUri)
+            && Uri.TryCreate(second, UriKind.Absolute, out var secondUri) && firstUri.Equals(secondUri);
     }
 
     /// <summary>D5.20c:防抖到点=本地别名表即时+storesearch 在线合并（t43 同算法）。</summary>

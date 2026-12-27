@@ -8,7 +8,7 @@
              xmlns:themes="clr-namespace:Swdm2.App.Ui.Themes"
              mc:Ignorable="d"
              d:DesignHeight="640" d:DesignWidth="760"
-             Background="{DynamicResource swdm-SurfaceCanvasBrush}">
+             Background="{DynamicResource swdm-SurfaceCanvasBrush}" FontSize="13">
     <!--
       D5.18 设置页（t2 v1.4 D5.8 规格）:
       - 分组：账号 / SteamCMD / 网络（代理模式下拉 A2 抽屉+Custom 必填） / 外观（主题即时预览） / 高级
@@ -16,68 +16,88 @@
       - 颜色 DynamicResource swdm-*（t2 §1.4 不变量③）
       契约 id SettingsPage_<组>_<语义>（t3 §3.2)
     -->
+    <DockPanel LastChildFill="True">
+        <Border DockPanel.Dock="Bottom" Background="{DynamicResource swdm-SurfaceCardBrush}" Padding="16,10"
+                BorderBrush="{DynamicResource swdm-StrokeCardBrush}" BorderThickness="0,1,0,0">
+            <Grid MaxWidth="780"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBlock AutomationProperties.AutomationId="SettingsPage_ValidationMessageText"
+                           Text="{Binding ValidationMessage}" FontSize="12" Margin="0,0,16,0" TextWrapping="Wrap"
+                           VerticalAlignment="Center" Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
+                <Button Grid.Column="1" Style="{DynamicResource swdm-PrimaryButtonStyle}"
+                        AutomationProperties.AutomationId="SettingsPage_SaveButton" Content="{Binding SaveButtonText}"
+                        IsEnabled="{Binding CanSave}" Command="{Binding SaveCommand}"/>
+            </Grid>
+        </Border>
     <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0">
-        <StackPanel Margin="16" Width="560" HorizontalAlignment="Left">
+        <StackPanel Margin="16" MaxWidth="780" HorizontalAlignment="Stretch">
 
             <!-- 账号组 -->
-            <Border CornerRadius="6" Padding="16" Margin="0,0,0,12"
+            <Border CornerRadius="8" Padding="16" Margin="0,0,0,12"
                     Background="{DynamicResource swdm-SurfaceCardBrush}"
                     BorderBrush="{DynamicResource swdm-StrokeCardBrush}" BorderThickness="1">
                 <StackPanel>
-                    <TextBlock Text="账号" FontSize="14" FontWeight="Bold" Margin="0,0,0,8"
+                    <TextBlock Text="账号" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,8"
                                Foreground="{DynamicResource swdm-TextPrimaryBrush}"/>
-                    <TextBlock Text="Steam 账号名（匿名下载留空）" FontSize="12" Margin="0,0,0,4"
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="170"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="Steam 账号名" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0"
                                Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
-                    <TextBox AutomationProperties.AutomationId="SettingsPage_Account_UserNameTextBox"
+                    <TextBox Grid.Column="1" Style="{DynamicResource swdm-InputStyle}" AutomationProperties.AutomationId="SettingsPage_Account_UserNameTextBox"
                              Text="{Binding UserName, UpdateSourceTrigger=PropertyChanged}" Padding="8,5"
                              Background="{DynamicResource swdm-SurfaceInputBrush}"
                              Foreground="{DynamicResource swdm-TextPrimaryBrush}"
                              BorderBrush="{DynamicResource swdm-StrokeInputBrush}"/>
+                    </Grid>
+                    <TextBlock Text="匿名下载时留空。" FontSize="12" TextWrapping="Wrap" Margin="170,6,0,0" Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
                 </StackPanel>
             </Border>
 
             <!-- SteamCMD 组 -->
-            <Border CornerRadius="6" Padding="16" Margin="0,0,0,12"
+            <Border CornerRadius="8" Padding="16" Margin="0,0,0,12"
                     Background="{DynamicResource swdm-SurfaceCardBrush}"
                     BorderBrush="{DynamicResource swdm-StrokeCardBrush}" BorderThickness="1">
                 <StackPanel>
-                    <TextBlock Text="SteamCMD" FontSize="14" FontWeight="Bold" Margin="0,0,0,8"
+                    <TextBlock Text="SteamCMD" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,8"
                                Foreground="{DynamicResource swdm-TextPrimaryBrush}"/>
-                    <TextBlock Text="steamcmd.exe 路径（首次使用自动下载安装）" FontSize="12" Margin="0,0,0,4"
+                    <TextBlock Text="已安装的 steamcmd.exe 路径（留空自动部署）" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,4"
                                Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
-                    <TextBox AutomationProperties.AutomationId="SettingsPage_SteamCmd_PathTextBox"
-                             Text="{Binding SteamCmdDirectory, UpdateSourceTrigger=PropertyChanged}" Padding="8,5" IsReadOnly="True"
+                    <TextBox Style="{DynamicResource swdm-InputStyle}" AutomationProperties.AutomationId="SettingsPage_SteamCmd_PathTextBox"
+                             Text="{Binding SteamCmdDirectory, UpdateSourceTrigger=PropertyChanged}" Padding="8,5"
                              Background="{DynamicResource swdm-SurfaceInputBrush}"
                              Foreground="{DynamicResource swdm-TextSecondaryBrush}"
                              BorderBrush="{DynamicResource swdm-StrokeInputBrush}"/>
+                    <TextBlock Text="{Binding ActiveSteamCmdPath, StringFormat=当前使用：{0}}" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0"
+                               Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
+                    <TextBlock Text="保存后重启生效。该程序所在目录同时用于下载与库扫描；只填账号用户名，登录依赖 SteamCMD 已有会话。"
+                               TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0" Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
                 </StackPanel>
             </Border>
 
             <!-- D5.20c/t64 默认游戏分组（设置里绑定游戏实物=用户"一句空话"整改） -->
-            <Border CornerRadius="6" Padding="16" Margin="0,0,0,12"
+            <Border CornerRadius="8" Padding="16" Margin="0,0,0,12"
                     Background="{DynamicResource swdm-SurfaceCardBrush}"
                     BorderBrush="{DynamicResource swdm-StrokeCardBrush}" BorderThickness="1">
                 <StackPanel>
-                    <TextBlock Text="默认游戏" FontSize="14" FontWeight="Bold" Margin="0,0,0,8"
+                    <TextBlock Text="默认游戏" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,8"
                                Foreground="{DynamicResource swdm-TextPrimaryBrush}"/>
-                    <TextBlock Text="搜索游戏名（中英均可）并选中=主页立即显示该游戏卡+球体贴图"
+                    <TextBlock Text="搜索游戏名并选中后，主页立即显示该游戏。"
                                FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
                                Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
                     <!-- 当前绑定显示（空态诚实引导） -->
                     <TextBlock AutomationProperties.AutomationId="SettingsPage_Game_BoundDisplay"
-                               Text="{Binding BoundGameDisplay}" FontSize="12" FontWeight="Bold" Margin="0,0,0,8"
+                               Text="{Binding BoundGameDisplay}" TextWrapping="Wrap" FontSize="13" FontWeight="Bold" Margin="0,0,0,8"
                                Foreground="{DynamicResource swdm-TextPrimaryBrush}"/>
                     <!-- t71/t70 e2e:IME 组合拦截修复——zh-CN 微软拼音把字母组拼音（g'mo'd 分隔符）
                          导致英文搜索词打不出来（Shift 切英文无效）；游戏搜索=英文名/AppId 主场景
                          （1.x 教训：中文名搜索不可靠）→ 显式关闭输入法（中文仍可粘贴） -->
-                    <TextBox AutomationProperties.AutomationId="SettingsPage_Game_SearchTextBox"
+                    <TextBox Style="{DynamicResource swdm-InputStyle}" AutomationProperties.AutomationId="SettingsPage_Game_SearchTextBox"
                              Text="{Binding GameSearchTerm, UpdateSourceTrigger=PropertyChanged}" Padding="8,5"
                              InputMethod.IsInputMethodEnabled="False"
                              Background="{DynamicResource swdm-SurfaceInputBrush}"
                              Foreground="{DynamicResource swdm-TextPrimaryBrush}"
                              BorderBrush="{DynamicResource swdm-StrokeInputBrush}"/>
-                    <TextBlock Text="{Binding GameSearchHint}" FontSize="11" Margin="0,4,0,4"
-                               Foreground="{DynamicResource swdm-TextTertiaryBrush}"/>
+                    <TextBlock Text="{Binding GameSearchHint}" TextWrapping="Wrap" FontSize="12" Margin="0,4,0,4"
+                               Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
                     <!-- 候选列表（点击=绑定；sample/别名/在线来源显式标注） -->
                     <ListBox AutomationProperties.AutomationId="SettingsPage_Game_SuggestionsList"
                              ItemsSource="{Binding GameSuggestions}" MaxHeight="180" Margin="0,0,0,8"
@@ -85,7 +105,7 @@
                              BorderBrush="{DynamicResource swdm-StrokeInputBrush}">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <Button Command="{Binding DataContext.SelectGameCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                <Button Style="{DynamicResource swdm-ButtonStyle}" Command="{Binding DataContext.SelectGameCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
                                         CommandParameter="{Binding}" Padding="8,5" HorizontalAlignment="Stretch"
                                         Background="Transparent" BorderThickness="0"
                                         Foreground="{DynamicResource swdm-TextPrimaryBrush}"
@@ -93,27 +113,30 @@
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
-                    <TextBlock Text="{Binding GameSourceNote}" FontSize="11" TextWrapping="Wrap"
-                               Foreground="{DynamicResource swdm-TextTertiaryBrush}"/>
+                    <TextBlock Text="{Binding GameSourceNote}" FontSize="12" TextWrapping="Wrap"
+                               Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
                 </StackPanel>
             </Border>
 
             <!-- 网络组（代理模式下拉 + A2 抽屉 Custom 输入 + 必填校验） -->
-            <Border CornerRadius="6" Padding="16" Margin="0,0,0,12"
+            <Border CornerRadius="8" Padding="16" Margin="0,0,0,12"
                     Background="{DynamicResource swdm-SurfaceCardBrush}"
                     BorderBrush="{DynamicResource swdm-StrokeCardBrush}" BorderThickness="1">
                 <StackPanel>
-                    <TextBlock Text="网络" FontSize="14" FontWeight="Bold" Margin="0,0,0,8"
+                    <TextBlock Text="网络" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,8"
                                Foreground="{DynamicResource swdm-TextPrimaryBrush}"/>
-                    <TextBlock Text="代理模式" FontSize="12" Margin="0,0,0,4"
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="170"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="代理模式" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0"
                                Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
-                    <ComboBox AutomationProperties.AutomationId="SettingsPage_Network_ProxyModeComboBox"
+                    <ComboBox Grid.Column="1" Style="{DynamicResource swdm-ComboStyle}" AutomationProperties.AutomationId="SettingsPage_Network_ProxyModeComboBox"
                               SelectedIndex="{Binding ProxyModeIndex, Mode=TwoWay}"
-                              Padding="8,5" Margin="0,0,0,8">
+                              Padding="8,5" Margin="0">
                         <ComboBoxItem Content="直连（不使用代理）"/>
                         <ComboBoxItem Content="系统代理（Windows 设置）"/>
                         <ComboBoxItem Content="自定义代理"/>
                     </ComboBox>
+                    </Grid>
 
                     <!-- A2 抽屉：Custom 输入区（SlideDown/SlideUp 300ms;Visibility 驱动） -->
                     <Border x:Name="CustomProxyPanel"
@@ -123,9 +146,9 @@
                             Background="{DynamicResource swdm-SurfaceRaisedBrush}"
                             BorderBrush="{DynamicResource swdm-Accent500Brush}" BorderThickness="1">
                         <StackPanel>
-                            <TextBlock Text="自定义代理 URL（必填）" FontSize="12" Margin="0,0,0,4"
+                            <TextBlock Text="自定义代理 URL（必填）" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,4"
                                        Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
-                            <TextBox AutomationProperties.AutomationId="SettingsPage_Network_CustomProxyUrlTextBox"
+                            <TextBox Style="{DynamicResource swdm-InputStyle}" AutomationProperties.AutomationId="SettingsPage_Network_CustomProxyUrlTextBox"
                                      Text="{Binding CustomProxyUrl, UpdateSourceTrigger=PropertyChanged}" Padding="8,5"
                                      Background="{DynamicResource swdm-SurfaceInputBrush}"
                                      Foreground="{DynamicResource swdm-TextPrimaryBrush}"
@@ -136,53 +159,59 @@
             </Border>
 
             <!-- 外观组（主题即时预览） -->
-            <Border CornerRadius="6" Padding="16" Margin="0,0,0,12"
+            <Border CornerRadius="8" Padding="16" Margin="0,0,0,12"
                     Background="{DynamicResource swdm-SurfaceCardBrush}"
                     BorderBrush="{DynamicResource swdm-StrokeCardBrush}" BorderThickness="1">
                 <StackPanel>
-                    <TextBlock Text="外观" FontSize="14" FontWeight="Bold" Margin="0,0,0,8"
+                    <TextBlock Text="外观" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,8"
                                Foreground="{DynamicResource swdm-TextPrimaryBrush}"/>
-                    <TextBlock Text="主题（选择即预览，A4 无闪烁换皮）" FontSize="12" Margin="0,0,0,4"
+                    <TextBlock Text="主题（选择即预览）" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,4"
                                Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
-                    <StackPanel Orientation="Horizontal">
+                    <WrapPanel>
                         <RadioButton AutomationProperties.AutomationId="SettingsPage_Appearance_ThemeLightRadio"
-                                     Content="薄荷清晨（亮）" Margin="0,0,16,0" Padding="4"
+                                     Content="冰蓝（亮）" Margin="0,0,16,0" Padding="4"
                                      Foreground="{DynamicResource swdm-TextPrimaryBrush}"
                                      IsChecked="{Binding ThemeIsLight, Mode=TwoWay}"/>
                         <RadioButton AutomationProperties.AutomationId="SettingsPage_Appearance_ThemeDarkRadio"
-                                     Content="薄荷夜（暗）" Margin="0,0,16,0" Padding="4"
+                                     Content="深空蓝（暗）" Margin="0,0,16,0" Padding="4"
                                      Foreground="{DynamicResource swdm-TextPrimaryBrush}"
                                      IsChecked="{Binding ThemeIsDark, Mode=TwoWay}"/>
                         <RadioButton AutomationProperties.AutomationId="SettingsPage_Appearance_ThemeFollowSystemRadio"
                                      Content="跟随系统" Padding="4"
                                      Foreground="{DynamicResource swdm-TextPrimaryBrush}"
                                      IsChecked="{Binding ThemeIsFollowSystem, Mode=TwoWay}"/>
-                    </StackPanel>
+                    </WrapPanel>
+                    <CheckBox Content="减少动态效果" Margin="0,14,0,0"
+                              Foreground="{DynamicResource swdm-TextPrimaryBrush}"
+                              IsChecked="{Binding ReducedMotion, Mode=TwoWay}"
+                              AutomationProperties.AutomationId="SettingsPage_Appearance_ReducedMotion"/>
+                    <TextBlock Text="关闭悬浮、视差与回弹；同时遵循系统动画偏好。" Margin="0,5,0,0"
+                               FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
                 </StackPanel>
             </Border>
 
             <!-- 检查更新组（D6.3;Velopack UpdateManager） -->
-            <Border CornerRadius="6" Padding="16" Margin="0,0,0,12"
+            <Border CornerRadius="8" Padding="16" Margin="0,0,0,12"
                     Background="{DynamicResource swdm-SurfaceCardBrush}"
                     BorderBrush="{DynamicResource swdm-StrokeCardBrush}" BorderThickness="1">
                 <StackPanel>
-                    <TextBlock Text="软件更新" FontSize="14" FontWeight="Bold" Margin="0,0,0,8"
+                    <TextBlock Text="软件更新" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,8"
                                Foreground="{DynamicResource swdm-TextPrimaryBrush}"/>
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                        <Button AutomationProperties.AutomationId="SettingsPage_Update_CheckButton"
+                        <Button Style="{DynamicResource swdm-ButtonStyle}" AutomationProperties.AutomationId="SettingsPage_Update_CheckButton"
                                 Content="检查更新" Padding="12,5" Margin="0,0,12,0"
                                 Command="{Binding CheckUpdateCommand}"
                                 Foreground="{DynamicResource swdm-TextOnAccentBrush}"
                                 Background="{DynamicResource swdm-Accent500Brush}"/>
-                        <Button AutomationProperties.AutomationId="SettingsPage_Update_DownloadButton"
+                        <Button Style="{DynamicResource swdm-ButtonStyle}" AutomationProperties.AutomationId="SettingsPage_Update_DownloadButton"
                                 Content="下载更新" Padding="12,5" Margin="0,0,12,0"
                                 Command="{Binding DownloadUpdateCommand}"
                                 Foreground="{DynamicResource swdm-TextPrimaryBrush}"
                                 Background="{DynamicResource swdm-SurfaceRaisedBrush}"/>
-                        <Button AutomationProperties.AutomationId="SettingsPage_Update_ApplyButton"
+                        <Button Style="{DynamicResource swdm-ButtonStyle}" AutomationProperties.AutomationId="SettingsPage_Update_ApplyButton"
                                 Content="应用并重启" Padding="12,5"
                                 Command="{Binding ApplyUpdateCommand}"
-                                Foreground="{DynamicResource swdm-TextOnAccentBrush}"
+                                Foreground="{DynamicResource swdm-TextPrimaryBrush}"
                                 Background="{DynamicResource swdm-SurfaceRaisedBrush}"/>
                     </StackPanel>
                     <ProgressBar AutomationProperties.AutomationId="SettingsPage_Update_ProgressBar"
@@ -202,32 +231,12 @@
                 </StackPanel>
             </Border>
 
+            <controls:PriceChannelSettings Margin="0,0,0,12"/>
+
             <!-- SmartScreen 未签名提示卡（captain v2.1 条款：诚实不伪装签名） -->
             <controls:SmartScreenHintCard Margin="0,0,0,12"/>
 
-            <!-- 高级组 -->
-            <Border CornerRadius="6" Padding="16" Margin="0,0,0,16"
-                    Background="{DynamicResource swdm-SurfaceCardBrush}"
-                    BorderBrush="{DynamicResource swdm-StrokeCardBrush}" BorderThickness="1">
-                <StackPanel>
-                    <TextBlock Text="高级" FontSize="14" FontWeight="Bold" Margin="0,0,0,4"
-                               Foreground="{DynamicResource swdm-TextPrimaryBrush}"/>
-                    <TextBlock Text="节流/并发/退避起点值见 appsettings.json（⚠️[参数待重标定] 交付前实测锁定）"
-                               FontSize="12" TextWrapping="Wrap"
-                               Foreground="{DynamicResource swdm-TextTertiaryBrush}"/>
-                </StackPanel>
-            </Border>
-
-            <!-- 校验/保存反馈（诚实文案） -->
-            <TextBlock AutomationProperties.AutomationId="SettingsPage_ValidationMessageText"
-                       Text="{Binding ValidationMessage}" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
-                       Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
-
-            <Button AutomationProperties.AutomationId="SettingsPage_SaveButton"
-                    Content="保存设置" Padding="16,8" HorizontalAlignment="Left"
-                    Command="{Binding SaveCommand}"
-                    Foreground="{DynamicResource swdm-TextOnAccentBrush}"
-                    Background="{DynamicResource swdm-Accent500Brush}"/>
         </StackPanel>
     </ScrollViewer>
+    </DockPanel>
 </pages:PageBase>

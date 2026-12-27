@@ -57,6 +57,11 @@ public sealed class JsonResumeStore : IResumeStore
     public void Delete(string destinationPath)
     {
         var path = StorePathFor(destinationPath);
-        if (File.Exists(path)) File.Delete(path);
+        if (!File.Exists(path)) return;
+        try { File.Delete(path); }
+        catch (Exception ex)
+        {   // DL-1(c): 删除失败不逃逸（残留 .download 下次被 SaveAsync 原子覆盖/重判，非致命）；留诊断痕迹不静默
+            System.Diagnostics.Debug.WriteLine($"[ResumeStore] 续存删除失败（忽略）: {path}: {ex.Message}");
+        }
     }
 }

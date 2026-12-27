@@ -2,18 +2,28 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:Swdm2.App"
+             xmlns:controls="clr-namespace:Swdm2.App.Ui.Controls"
              xmlns:cvt="clr-namespace:Swdm2.App.Ui.Converters">
     <!-- 主题字典单点合并（架构 A3 / t2 §1.1）：
-         Common + Accent 主题无关先合并，主题字典（D5.19/t62:Light 默认=配色A「薄荷清晨」用户亲定）最后合并。
+         Common + Controls + Accent 先合并，蓝黑 Dark 为新默认；手动 Light 继续支持。
          切换 = ThemeService 换主题字典条目（无闪烁，全树 DynamicResource 立即重应用）。
          键名一律 swdm- 前缀防第三方冲突。 -->
     <Application.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="pack://application:,,,/Ui/Themes/Common.xaml" />
+                <ResourceDictionary Source="pack://application:,,,/Ui/Themes/Controls.xaml" />
+                <ResourceDictionary Source="pack://application:,,,/Ui/Themes/ScrollBars.xaml" />
+                <ResourceDictionary Source="pack://application:,,,/Ui/Themes/FormControls.xaml" />
                 <ResourceDictionary Source="pack://application:,,,/Ui/Themes/Accent.xaml" />
-                <ResourceDictionary Source="pack://application:,,,/Ui/Themes/Light.xaml" />
+                <ResourceDictionary Source="pack://application:,,,/Ui/Themes/Dark.xaml" />
             </ResourceDictionary.MergedDictionaries>
+            <Style TargetType="ScrollBar" BasedOn="{StaticResource swdm-ScrollBarStyle}"/>
+            <Style TargetType="CheckBox" BasedOn="{StaticResource swdm-CheckBoxStyle}"/>
+            <Style TargetType="RadioButton" BasedOn="{StaticResource swdm-RadioButtonStyle}"/>
+            <Style TargetType="ScrollViewer">
+                <Setter Property="controls:SmoothScrollBehavior.Enable" Value="True"/>
+            </Style>
             <!-- t59 bool→Visibility 转换器（库页更新角标/Hint/行标记） -->
             <cvt:BoolToVisibilityConverter x:Key="swdm-BoolToVisibility" />
             <!-- D9.1/t67 反向（缩略图占位槽位） -->

@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Linq;
 using System.Text;
 using Swdm2.Core.Domain;
@@ -33,16 +33,16 @@ public static class GameAliasTable
         new GameInfo(new AppId(413150), "Stardew Valley", new[] { "星露谷物语", "stardew valley" }),
         new GameInfo(new AppId(255710), "Cities: Skylines", new[] { "城市天际线", "天际线" }),
         new GameInfo(new AppId(289070), "Sid Meier's Civilization VI", new[] { "文明6", "席德梅尔的文明6" }),
-        new GameInfo(new AppId(232290), "The Elder Scrolls V: Skyrim", new[] { "上古卷轴5", "天际省", "skyrim" }),
+        new GameInfo(new AppId(72850), "The Elder Scrolls V: Skyrim", new[] { "上古卷轴5", "天际省", "skyrim" }),
         new GameInfo(new AppId(251570), "7 Days to Die", new[] { "七日杀" }),
         new GameInfo(new AppId(281990), "Stellaris", new[] { "群星", "stellaris" }),
         new GameInfo(new AppId(107410), "Arma 3", new[] { "武装突袭3", "arma3" }),
         new GameInfo(new AppId(252490), "Rust", new[] { "腐蚀", "rust" }),
         new GameInfo(new AppId(548430), "Deep Rock Galactic", new[] { "深岩银河", "deep rock galactic", "drg" }),
-        new GameInfo(new AppId(237990), "Space Engineers", new[] { "太空工程师", "空间工程师" }),
-        new GameInfo(new AppId(816450), "Green Hell", new[] { "绿色地狱" }),
-        new GameInfo(new AppId(489830), "The Forest", new[] { "森林", "the forest" }),
-        new GameInfo(new AppId(1063730), "Tabletop Simulator", new[] { "方桌模拟器", "桌上模拟器", "桌游模拟器" }),
+        new GameInfo(new AppId(244850), "Space Engineers", new[] { "太空工程师", "空间工程师" }),
+        new GameInfo(new AppId(815370), "Green Hell", new[] { "绿色地狱" }),
+        new GameInfo(new AppId(242760), "The Forest", new[] { "森林", "the forest" }),
+        new GameInfo(new AppId(286160), "Tabletop Simulator", new[] { "方桌模拟器", "桌上模拟器", "桌游模拟器" }),
         new GameInfo(new AppId(1966720), "Lethal Company", new[] { "致命公司" }),
         new GameInfo(new AppId(632360), "Risk of Rain 2", new[] { "雨中冒险2", "risk of rain 2" }),
         new GameInfo(new AppId(646570), "Slay the Spire", new[] { "杀戮尖塔", "slay the spire" }),

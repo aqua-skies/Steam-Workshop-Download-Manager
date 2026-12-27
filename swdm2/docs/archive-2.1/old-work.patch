@@ -1,0 +1,1031 @@
+diff --git a/swdm2/src/Swdm2.App/Boot/AppHost.cs b/swdm2/src/Swdm2.App/Boot/AppHost.cs
+index 099ae25..4844ac8 100644
+--- a/swdm2/src/Swdm2.App/Boot/AppHost.cs
++++ b/swdm2/src/Swdm2.App/Boot/AppHost.cs
+@@ -1,5 +1,6 @@
+ using Microsoft.Extensions.Configuration;
+ using Swdm2.App.Configuration;
++using Swdm2.App.Connectivity;
+ using Swdm2.App.Navigation;
+ using Swdm2.App.Session;
+ using Swdm2.App.ViewModels;
+@@ -34,6 +35,7 @@ public static class AppHost
+     private static MainShellViewModel? _shell;
+     private static SteamKitSessionManager? _session;
+     private static PageNavigationService? _navigation;
++private static ConnectivityStateService? _connectivity;
+ 
+     /// <summary>会话管理器（D4.1;#23 FlaUI 旅程与登录链入口）。</summary>
+     public static SteamKitSessionManager Session
+@@ -43,6 +45,10 @@ public static class AppHost
+         => _shell ?? throw new InvalidOperationException("AppHost 未启动（先调 Start()）。");
+ 
+     /// <summary>页面导航服务（D5.3:返回栈+110→30ms 切页时序；MainWindow 构造时 Attach 页面容器）。</summary>
++    /// <summary>D5.9 连接状态服务（状态栏数据源+代理切换）。</summary>
++    public static ConnectivityStateService Connectivity
++        => _connectivity ?? throw new InvalidOperationException("AppHost 未启动（先调 Start())");
++
+     public static PageNavigationService Navigation
+         => _navigation ?? throw new InvalidOperationException("AppHost 未启动（先调 Start()）。");
+ 
+@@ -57,6 +63,9 @@ public static class AppHost
+ 
+         var redaction = new RegexRedactionPolicy();
+         var httpFactory = new SteamHttpClientFactory(steam);
++        // D5.9(状态栏端点可达性）：IConnectivityState 数据源+代理切换（S5 工厂快照语义→切代理重建）
++        _connectivity = new ConnectivityStateService(steam);
++        _ = Task.Run(async () => await _connectivity.RefreshAsync().ConfigureAwait(false)); // 启动后首探（异步不阻塞壳）
+         var breaker = new CircuitBreaker(SystemTimeProvider.Instance,
+             steam.CircuitThreshold, steam.CircuitCooldownMs);
+         var deployer = new SteamCmdDeployer(paths, httpFactory, new SteamCmdProcessProbe(),
+@@ -88,7 +97,7 @@ public static class AppHost
+         _queue = queue;
+         _scheduler = scheduler;
+         _navigation = new PageNavigationService();
+-        _shell = new MainShellViewModel(paths, queue, provider, scheduler, bus);
++        _shell = new MainShellViewModel(paths, queue, provider, scheduler, bus, _connectivity);
+ 
+         if (test2Fa)
+         {
+@@ -115,5 +124,6 @@ public static class AppHost
+         if (_queue is not null) await _queue.DisposeAsync().ConfigureAwait(false);
+         if (_bus is not null) await _bus.DisposeAsync().ConfigureAwait(false);
+         _shell?.Dispose();
++        _connectivity?.Dispose();
+     }
+ }
+diff --git a/swdm2/src/Swdm2.App/MainWindow.xaml b/swdm2/src/Swdm2.App/MainWindow.xaml
+index d045d27..0ae65d3 100644
+--- a/swdm2/src/Swdm2.App/MainWindow.xaml
++++ b/swdm2/src/Swdm2.App/MainWindow.xaml
+@@ -38,6 +38,7 @@
+             <RowDefinition Height="Auto"/>
+             <RowDefinition Height="Auto"/>
+             <RowDefinition Height="*"/>
++            <RowDefinition Height="Auto"/> <!-- D5.9 状态栏 -->
+         </Grid.RowDefinitions>
+         <!-- 标题栏 48px：皮肤渐变（自绘，始终）+ logo 图标钮 + 关闭/最小化钮（自绘） -->
+         <Grid Height="48" Grid.Row="0">
+@@ -83,6 +84,10 @@
+         </Grid>
+         <!-- 导航条：契约 id 保留（t3 §3.2)；侧栏形态=t2 §2.6,D5.x 页面群时改造 -->
+         <StackPanel Orientation="Horizontal" Margin="10,8" Grid.Row="1">
++            <Button AutomationProperties.AutomationId="MainShell_Nav_GameSelectButton"
++                    Content="选择游戏" Padding="12,5" Margin="8,0,0,0"
++                    Foreground="{DynamicResource swdm-TextPrimaryBrush}"
++                    Command="{Binding NavigateGameSelectCommand}"/>
+             <Button AutomationProperties.AutomationId="MainShell_Nav_ModDetailButton"
+                     Content="Mod detail (sample)" Padding="12,5" Margin="0,0,8,0"
+                     Foreground="{DynamicResource swdm-TextOnAccentBrush}"
+@@ -92,12 +97,71 @@
+                     Content="Downloads" Padding="12,5"
+                     Foreground="{DynamicResource swdm-TextPrimaryBrush}"
+                     Command="{Binding NavigateDownloadsCommand}"/>
+-            <Button AutomationProperties.AutomationId="MainShell_Nav_GameSelectButton"
+-                    Content="选择游戏" Padding="12,5" Margin="8,0,0,0"
+-                    Foreground="{DynamicResource swdm-TextPrimaryBrush}"
+-                    Command="{Binding NavigateGameSelectCommand}"/>
+         </StackPanel>
+         <!-- PageHost 容器替换（t2 §2.5;PageNavigationService.Attach 时序驱动 110→30ms) -->
+         <ContentControl x:Name="PageHost" Grid.Row="2" Margin="10"/>
++        <!--
++        D5.9 状态栏端点可达性（t48):
++        - 三端点芯片（Api/Store/Community:直连/经代理/封禁/不可达+延迟）+代理模式标签
++        - 失败引导=HasFailures 时文案+配代理钮（ProxyConfigDialog)
++        - id 契约：StatusBar_Connectivity/StatusBar_ProxyMode/StatusBar_Refresh/StatusBar_ProxyConfigure
++        - 颜色/字体一律 DynamicResource swdm-*（t2 §1.4 不变量）
++        -->
++        <Border Grid.Row="3" Background="{DynamicResource swdm-SurfaceCardBrush}"
++                BorderBrush="{DynamicResource swdm-SurfaceCanvasBrush}" BorderThickness="0,1,0,0"
++                Padding="10,4">
++            <Grid>
++                <Grid.ColumnDefinitions>
++                    <ColumnDefinition Width="*"/>
++                    <ColumnDefinition Width="Auto"/>
++                </Grid.ColumnDefinitions>
++                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
++                    <TextBlock Margin="0,0,10,0" VerticalAlignment="Center"
++                               Foreground="{DynamicResource swdm-TextSecondaryBrush}"
++                               FontSize="11"
++                               AutomationProperties.AutomationId="StatusBar_ProxyMode"
++                               Text="{Binding Connectivity.ProxyModeText}"/>
++                    <!-- 契约根 id 挂 ItemsControl(UIA control-view 可见；Border/Panel 无 AutomationPeer 不可达） -->
++                    <ItemsControl AutomationProperties.AutomationId="StatusBar_Connectivity"
++                                  ItemsSource="{Binding Connectivity.Endpoints}">
++                        <ItemsControl.ItemsPanel>
++                            <ItemsPanelTemplate>
++                                <StackPanel Orientation="Horizontal"/>
++                            </ItemsPanelTemplate>
++                        </ItemsControl.ItemsPanel>
++                        <ItemsControl.ItemTemplate>
++                            <DataTemplate>
++                                <StackPanel Orientation="Horizontal" Margin="0,0,10,0">
++                                    <TextBlock VerticalAlignment="Center"
++                                               Foreground="{DynamicResource swdm-TextPrimaryBrush}"
++                                               FontSize="11" Text="{Binding Name}"/>
++                                    <TextBlock Margin="4,0,0,0" VerticalAlignment="Center" FontSize="11"
++                                               Foreground="{Binding StatusBrush}"
++                                               Text="{Binding ReachText}"/>
++                                    <TextBlock Margin="4,0,0,0" VerticalAlignment="Center" FontSize="11"
++                                               Foreground="{DynamicResource swdm-TextTertiaryBrush}"
++                                               Text="{Binding LatencyText}"/>
++                                </StackPanel>
++                            </DataTemplate>
++                        </ItemsControl.ItemTemplate>
++                    </ItemsControl>
++                    <!-- 失败引导（HasFailures 才可见：GuidanceVisibility） -->
++                    <TextBlock VerticalAlignment="Center" Margin="0,0,8,0" FontSize="11"
++                               Foreground="{DynamicResource swdm-Danger500Brush}"
++                               Text="{Binding Connectivity.GuidanceText}"
++                               Visibility="{Binding Connectivity.GuidanceVisibility}"/>
++                    <Button Content="配置代理" Padding="10,3" FontSize="11"
++                            Visibility="{Binding Connectivity.GuidanceVisibility}"
++                            Foreground="{DynamicResource swdm-TextOnAccentBrush}"
++                            Background="{DynamicResource swdm-Warning500Brush}"
++                            Command="{Binding Connectivity.ConfigureProxyCommand}"
++                            AutomationProperties.AutomationId="StatusBar_ProxyConfigure"/>
++                </StackPanel>
++                <Button Grid.Column="1" Content="↻ 刷新" Padding="10,3" FontSize="11"
++                        Foreground="{DynamicResource swdm-TextPrimaryBrush}"
++                        Command="{Binding Connectivity.RefreshCommand}"
++                        AutomationProperties.AutomationId="StatusBar_Refresh"/>
++            </Grid>
++        </Border>
+     </Grid>
+ </Window>
+diff --git a/swdm2/src/Swdm2.App/ViewModels/GameAliasTable.cs b/swdm2/src/Swdm2.App/ViewModels/GameAliasTable.cs
+deleted file mode 100644
+index 3964f57..0000000
+--- a/swdm2/src/Swdm2.App/ViewModels/GameAliasTable.cs
++++ /dev/null
+@@ -1,107 +0,0 @@
+-using System.Globalization;
+-using System.Linq;
+-using System.Text;
+-using Swdm2.Core.Domain;
+-
+-namespace Swdm2.App.ViewModels;
+-
+-/// <summary>
+-/// 游戏名归一化与本地别名表（D5.4;1.x swdm/core/games.py 直译移植）。
+-/// **1.x 学费（中英别名 bug）内置防呆**：用户输入"饥荒"必须命中
+-/// "Don't Starve"(appid 219740)——归一化消除全角/大小写/撇号/空格差异后
+-/// 按精确→子串两级匹配；storesearch(l=schinese) 是权威中文源，本表作
+-/// **离线零网络兜底**（网络熔断时联想仍可用，A5 熔断器语义同族）。
+-/// </summary>
+-public static class GameAliasTable
+-{
+-    /// <summary>
+-    /// 已知游戏（显示名=英文名；Aliases 含中文俗称/简称）。
+-    /// AppId 以 Steam store 权威页为准（1.x GAME_ALIASES 对齐校正：
+-    /// Stardew Valley=413150,1.x GAMES 表 433150 为误记，已在此修正）。
+-    /// </summary>
+-    public static readonly IReadOnlyList<GameInfo> KnownGames = new[]
+-    {
+-        new GameInfo(new AppId(219740), "Don't Starve", new[] { "饥荒", "dont starve" }),
+-        new GameInfo(new AppId(322330), "Don't Starve Together", new[] { "饥荒联机版", "dont starve together" }),
+-        new GameInfo(new AppId(4000), "Garry's Mod", new[] { "盖瑞模组", "gmod" }),
+-        new GameInfo(new AppId(550), "Left 4 Dead 2", new[] { "求生之路2", "l4d2" }),
+-        new GameInfo(new AppId(440), "Team Fortress 2", new[] { "军团要塞2", "tf2" }),
+-        new GameInfo(new AppId(730), "Counter-Strike 2", new[] { "反恐精英2", "cs2" }),
+-        new GameInfo(new AppId(294100), "RimWorld", new[] { "环世界", "边缘世界", "rimworld" }),
+-        new GameInfo(new AppId(346110), "ARK: Survival Evolved", new[] { "方舟", "方舟生存进化", "ark" }),
+-        new GameInfo(new AppId(105600), "Terraria", new[] { "泰拉瑞亚", "terraria" }),
+-        new GameInfo(new AppId(413150), "Stardew Valley", new[] { "星露谷物语", "stardew valley" }),
+-        new GameInfo(new AppId(255710), "Cities: Skylines", new[] { "城市天际线", "天际线" }),
+-        new GameInfo(new AppId(289070), "Sid Meier's Civilization VI", new[] { "文明6", "席德梅尔的文明6" }),
+-        new GameInfo(new AppId(232290), "The Elder Scrolls V: Skyrim", new[] { "上古卷轴5", "天际省", "skyrim" }),
+-        new GameInfo(new AppId(251570), "7 Days to Die", new[] { "七日杀" }),
+-        new GameInfo(new AppId(281990), "Stellaris", new[] { "群星", "stellaris" }),
+-        new GameInfo(new AppId(107410), "Arma 3", new[] { "武装突袭3", "arma3" }),
+-        new GameInfo(new AppId(252490), "Rust", new[] { "腐蚀", "rust" }),
+-        new GameInfo(new AppId(548430), "Deep Rock Galactic", new[] { "深岩银河", "deep rock galactic", "drg" }),
+-        new GameInfo(new AppId(237990), "Space Engineers", new[] { "太空工程师", "空间工程师" }),
+-        new GameInfo(new AppId(816450), "Green Hell", new[] { "绿色地狱" }),
+-        new GameInfo(new AppId(489830), "The Forest", new[] { "森林", "the forest" }),
+-        new GameInfo(new AppId(1063730), "Tabletop Simulator", new[] { "方桌模拟器", "桌上模拟器", "桌游模拟器" }),
+-        new GameInfo(new AppId(1966720), "Lethal Company", new[] { "致命公司" }),
+-        new GameInfo(new AppId(632360), "Risk of Rain 2", new[] { "雨中冒险2", "risk of rain 2" }),
+-        new GameInfo(new AppId(646570), "Slay the Spire", new[] { "杀戮尖塔", "slay the spire" }),
+-        new GameInfo(new AppId(435150), "Divinity: Original Sin 2", new[] { "神界原罪2", "divinity original sin 2" }),
+-    };
+-
+-    /// <summary>
+-    /// 归一化（匹配用，非显示用）：NFKC 全角→半角 + 小写 + 仅保留字母数字
+-    /// （去空格/撇号/冒号/百分号等）。例："Don't Starve" → "dontstarve";
+-    /// "饥荒"保持中文（CJK 字母 IsLetterOrDigit=true 保留）。
+-    /// </summary>
+-    public static string Normalize(string? text)
+-    {
+-        if (string.IsNullOrEmpty(text))
+-            return string.Empty;
+-        var nfkc = text.Normalize(NormalizationForm.FormKC);
+-        var lower = nfkc.ToLower(CultureInfo.InvariantCulture);
+-        return string.Concat(lower.Where(char.IsLetterOrDigit));
+-    }
+-
+-    /// <summary>
+-    /// 输入文本 → 候选游戏（离线兜底；上限 maxCount 条）。
+-    /// 精确命中优先（归一化等值），子串包含其次（任一方向）。
+-    /// 1.x 学费（中英别名 bug):归一化后再比=全角/大小写/撇号差异全部消除。
+-    /// </summary>
+-    public static IReadOnlyList<GameInfo> Match(string? term, int maxCount = 12)
+-    {
+-        var key = Normalize(term);
+-        if (key.Length < 1)
+-            return Array.Empty<GameInfo>();
+-
+-        var exact = new List<GameInfo>();
+-        var substr = new List<GameInfo>();
+-        foreach (var game in KnownGames)
+-        {
+-            var nameKey = Normalize(game.Name);
+-            if (nameKey == key)
+-            { exact.Add(game); continue; }
+-            foreach (var alias in game.Aliases)
+-            {
+-                if (Normalize(alias) == key)
+-                { exact.Add(game); break; }
+-            }
+-        }
+-        if (exact.Count > 0)
+-            return exact.Take(maxCount).ToList();
+-
+-        foreach (var game in KnownGames)
+-        {
+-            var nameKey = Normalize(game.Name);
+-            if (nameKey.Contains(key, StringComparison.Ordinal) || key.Contains(nameKey, StringComparison.Ordinal))
+-            { substr.Add(game); continue; }
+-            foreach (var alias in game.Aliases)
+-            {
+-                var aliasKey = Normalize(alias);
+-                if (aliasKey.Contains(key, StringComparison.Ordinal) || key.Contains(aliasKey, StringComparison.Ordinal))
+-                { substr.Add(game); break; }
+-            }
+-        }
+-        return substr.Take(maxCount).ToList();
+-    }
+-}
+diff --git a/swdm2/src/Swdm2.App/ViewModels/GameSelectPageViewModel.cs b/swdm2/src/Swdm2.App/ViewModels/GameSelectPageViewModel.cs
+deleted file mode 100644
+index 34816f5..0000000
+--- a/swdm2/src/Swdm2.App/ViewModels/GameSelectPageViewModel.cs
++++ /dev/null
+@@ -1,221 +0,0 @@
+-using System.Collections.ObjectModel;
+-using System.ComponentModel;
+-using System.Threading;
+-using System.Threading.Tasks;
+-using System.Windows.Input;
+-using Swdm2.App.Ui.Pages;
+-using Swdm2.Core.Domain;
+-using Swdm2.Steam.Web;
+-
+-namespace Swdm2.App.ViewModels;
+-
+-/// <summary>
+-/// 游戏选择页 VM（D5.4;t2 §2.5 页面群）。
+-/// **1.x 三个用户 bug 的内置防呆**（swdm 1.4.2 学费，逐条移植对策）：
+-/// ① **联想重做（列表整体重建→丢焦点/闪烁）**：候选集合=单一 ObservableCollection
+-///    实例原地 Clear+Add（ItemsControl 容器复用，无重绘闪烁）；VM 永不替换集合引用。
+-/// ② **即时反馈缺失（输入后无任何响应直到网络回来）**：输入即刻进入
+-///    "搜索中…"状态（本地同步候选立即出现）+结果到达即刻更新计数；不等网络。
+-/// ③ **中英别名不命中（"饥荒"≠"Don't Starve")**：GameAliasTable 归一化匹配
+-///    （NFKC+小写+仅字母数字，精确→子串），离线兜底；在线 storesearch 到达后合并增强。
+-/// 附带 1.x 同族第四 bug（回车去重）：Enter 在候选未达时置 _enterPending，
+-/// 候选到达自动选中首项（词不被静默丢弃）；重复 Enter 同一游戏=幂等不重发。
+-/// 防抖=DispatcherTimer 350ms(1.x PySide 实测值；参数移植按经验复验纪律先沿用，
+-/// 落地后按 A9 体感计时复标定）。
+-/// </summary>
+-public sealed class GameSelectPageViewModel : ViewModelBase
+-{
+-    private readonly IStoreSearchClient? _storeSearch;
+-    private readonly Action<GameInfo>? _navigateToDetail;
+-    private readonly System.Windows.Threading.DispatcherTimer _debounce;
+-    private CancellationTokenSource? _searchCts;
+-
+-    private string _searchTerm = string.Empty;
+-    private string _statusHint = "输入游戏名搜索（中英均可）";
+-    private bool _isSearching;
+-    private bool _enterPending;           // 1.x 回车去重：候选未到时挂起的 Enter
+-    private GameInfo? _pendingEnterGame;  // 重复 Enter 幂等：上次确认的游戏
+-
+-    /// <summary>候选集合=单一实例原地更新（①防呆：替换集合引用=1.x 联想重做 bug)</summary>
+-    public ObservableCollection<GameInfo> Suggestions { get; } = new();
+-
+-    public string SearchTerm
+-    {
+-        get => _searchTerm;
+-        set
+-        {
+-            if (!SetProperty(ref _searchTerm, value))
+-                return;
+-            // ②即时反馈：输入即刻进入搜索态（不等防抖结束）
+-            IsSearching = true;
+-            StatusHint = "搜索中…";
+-            // 保留语义：仅当已存在挂起 Enter 时随输入保留（输入本身不置挂起
+-            // ——挂起只能由 HandleEnterKey 置，否则任何输入都自动确认=1.x 回车 bug 复发）
+-            _enterPending = _enterPending && value.Length > 0;
+-            _debounce.Stop();
+-            _debounce.Start();
+-        }
+-    }
+-
+-    public string StatusHint
+-    {
+-        get => _statusHint;
+-        private set => SetProperty(ref _statusHint, value);
+-    }
+-
+-    public bool IsSearching
+-    {
+-        get => _isSearching;
+-        private set => SetProperty(ref _isSearching, value);
+-    }
+-
+-    public ICommand ConfirmCommand { get; }
+-
+-    public GameSelectPageViewModel(
+-        IStoreSearchClient? storeSearch = null,
+-        Action<GameInfo>? navigateToDetail = null)
+-    {
+-        _storeSearch = storeSearch;
+-        _navigateToDetail = navigateToDetail;
+-
+-        _debounce = new System.Windows.Threading.DispatcherTimer
+-        {
+-            Interval = TimeSpan.FromMilliseconds(350),
+-        };
+-        _debounce.Tick += OnDebounceTick;
+-
+-        ConfirmCommand = new RelayCommand(ConfirmSelection,
+-            () => Suggestions.Count > 0);
+-    }
+-
+-    /// <summary>防抖到点：本地候选即刻（同步零网络）+ 在线增强（异步合并）。</summary>
+-    private async void OnDebounceTick(object? sender, EventArgs e)
+-    {
+-        _debounce.Stop();
+-        _searchCts?.Cancel();
+-        _searchCts = new CancellationTokenSource();
+-        var ct = _searchCts.Token;
+-
+-        var term = _searchTerm;
+-        if (string.IsNullOrWhiteSpace(term))
+-        {
+-            UpdateSuggestions(Array.Empty<GameInfo>());
+-            IsSearching = false;
+-            StatusHint = "输入游戏名搜索（中英均可）";
+-            return;
+-        }
+-
+-        // ③防呆：本地别名归一化候选=零网络即时（网络熔断时联想仍可用）
+-        var local = GameAliasTable.Match(term, maxCount: 12);
+-
+-        // ②即时反馈：本地候选**立即**原地更新（不等在线结果）
+-        UpdateSuggestions(local);
+-
+-        if (_storeSearch is not null)
+-        {
+-            try
+-            {
+-                var result = await _storeSearch.SearchGamesAsync(term, ct);
+-                if (!ct.IsCancellationRequested && result is { IsOk: true, Value: not null })
+-                {
+-                    // 合并：在线结果在前（权威），本地兜底补位（去重 by AppId)
+-                    var merged = MergeResults(result.Value, local);
+-                    UpdateSuggestions(merged);
+-                }
+-            }
+-            catch (OperationCanceledException)
+-            {
+-                // 新输入取消旧查询（在途取消，1.x 同族防抖语义）
+-            }
+-            catch
+-            {
+-                // 网络失败=本地兜底已显示；状态如实提示
+-                if (!ct.IsCancellationRequested)
+-                    StatusHint = $"{Suggestions.Count} 条候选（在线源不可达，本地别名兜底）";
+-            }
+-        }
+-
+-        if (!ct.IsCancellationRequested)
+-        {
+-            IsSearching = false;
+-            StatusHint = Suggestions.Count > 0
+-                ? $"{Suggestions.Count} 条候选 · 回车或点击确认"
+-                : $"无“{term}”相关游戏（中英别名均未命中）";
+-
+-            // 1.x 回车去重：候选到达后自动兑现挂起的 Enter（词不被丢弃）
+-            if (_enterPending && Suggestions.Count > 0)
+-            {
+-                _enterPending = false;
+-                ConfirmSelection();
+-            }
+-        }
+-    }
+-
+-    /// <summary>原地更新（①防呆核心）：Clear+Add，容器复用=无重绘闪烁。</summary>
+-    private void UpdateSuggestions(IReadOnlyList<GameInfo> next)
+-    {
+-        Suggestions.Clear();
+-        foreach (var g in next)
+-            Suggestions.Add(g);
+-        // 显式刷新命令可用性（CanExecuteChanged 绑定）
+-        CommandManager.InvalidateRequerySuggested();
+-    }
+-
+-    private static IReadOnlyList<GameInfo> MergeResults(
+-        IReadOnlyList<GameInfo> online, IReadOnlyList<GameInfo> local)
+-    {
+-        var merged = new List<GameInfo>(online);
+-        var ids = new HashSet<int>(online.Select(g => g.Id.Value));
+-        foreach (var g in local)
+-        {
+-            if (ids.Add(g.Id.Value))
+-                merged.Add(g);
+-        }
+-        return merged;
+-    }
+-
+-    /// <summary>确认选中（回车/点击/双击同路径；幂等防重复）。</summary>
+-    public void ConfirmSelection()
+-    {
+-        var game = Suggestions.FirstOrDefault();
+-        if (game is null)
+-            return;
+-        if (_pendingEnterGame is not null && _pendingEnterGame.Id == game.Id)
+-            return;  // 重复 Enter 同一游戏=幂等不重发（1.x 回车去重同族）
+-        _pendingEnterGame = game;
+-        StatusHint = $"已选择：{game.Name}（AppId {game.Id.Value}）";
+-        _navigateToDetail?.Invoke(game);
+-    }
+-
+-    /// <summary>列表点击选中项确认（ListBox 双击/单击按钮同入口）。</summary>
+-    public void ConfirmSelection(GameInfo game)
+-    {
+-        if (game is null) return;
+-        if (_pendingEnterGame is not null && _pendingEnterGame.Id == game.Id)
+-            return;
+-        _pendingEnterGame = game;
+-        StatusHint = $"已选择：{game.Name}（AppId {game.Id.Value}）";
+-        _navigateToDetail?.Invoke(game);
+-    }
+-
+-    /// <summary>供页面 KeyDown 回车调用（不依赖命令焦点）。</summary>
+-    public void HandleEnterKey()
+-    {
+-        if (Suggestions.Count > 0)
+-            ConfirmSelection();
+-        else
+-            _enterPending = true;  // 候选未到：挂起，到达后自动选中（1.x 学费）
+-    }
+-
+-    /// <summary>测试钩子（InternalsVisibleTo):直接执行防抖到点逻辑，
+-    /// 避开 driver STA 无 Dispatcher 帧时 DispatcherTimer 不 tick（D5.3 同族教训）。</summary>
+-    internal async void RaiseDebounceForTest()
+-        => await Task.Run(async () =>
+-        {
+-            OnDebounceTick(null, EventArgs.Empty);
+-            await Task.Delay(50);  // 让异步 storesearch（注入时）落到 await 后
+-        });
+-
+-    /// <summary>测试钩子：回车挂起状态（确认候选未达时 Enter 不丢弃）。</summary>
+-    internal bool IsEnterPendingForTest => _enterPending;
+-}
+diff --git a/swdm2/src/Swdm2.App/ViewModels/MainShellViewModel.cs b/swdm2/src/Swdm2.App/ViewModels/MainShellViewModel.cs
+index c1c75d6..fdbb90e 100644
+--- a/swdm2/src/Swdm2.App/ViewModels/MainShellViewModel.cs
++++ b/swdm2/src/Swdm2.App/ViewModels/MainShellViewModel.cs
+@@ -1,5 +1,7 @@
+ using System.Windows.Input;
+ using Swdm2.App.Boot;
++using Swdm2.App.Connectivity;
++using Swdm2.App.ViewModels;
+ using Swdm2.App.Views;
+ using Swdm2.Core.Paths;
+ using Swdm2.Downloads.Events;
+@@ -30,6 +32,9 @@ public sealed class MainShellViewModel : ViewModelBase, IDisposable
+     /// <summary>游戏选择页 VM（D5.4:联想搜索+中英别名+即时反馈）。</summary>
+     public GameSelectPageViewModel GameSelect => _gameSelect;
+ 
++    /// <summary>D5.9 状态栏连接 VM（MainWindow 状态栏绑定源）。</summary>
++    public ConnectivityBarViewModel Connectivity { get; }
++
+     public ICommand NavigateModDetailCommand { get; }
+     public ICommand NavigateDownloadsCommand { get; }
+     public ICommand NavigateGameSelectCommand { get; }
+@@ -39,19 +44,24 @@ public sealed class MainShellViewModel : ViewModelBase, IDisposable
+         IDownloadQueue queue,
+         IDownloadProvider provider,
+         DownloadScheduler scheduler,
+-        IDownloadEventBus bus)
++        IDownloadEventBus bus,
++        IConnectivityController? connectivity = null)
+     {
+         ArgumentNullException.ThrowIfNull(paths);
+         ArgumentNullException.ThrowIfNull(queue);
+         ArgumentNullException.ThrowIfNull(provider);
+         ArgumentNullException.ThrowIfNull(scheduler);
+         ArgumentNullException.ThrowIfNull(bus);
++        if (connectivity is null) throw new ArgumentNullException(nameof(connectivity));
+ 
++        // D5.4 机械修复保留双向注入（IConnectivityState 订阅+IConnectivityController 命令；
++        // 运行时实例=ConnectivityStateService 同时实现两者——归属 arch-20 t48)
++        Connectivity = new ConnectivityBarViewModel((Swdm2.Steam.Connectivity.IConnectivityState)connectivity, connectivity);
+         _downloads = new DownloadsPageViewModel(bus);
+         _modDetail = new ModDetailPageViewModel(
+             paths, queue, _downloads, provider, scheduler, NavigateToDownloads);
+         // D5.4: 游戏选择页（在线源可选——网络熔断时本地别名兜底；
+-        // 确认后回详情页：旅程 2 搜索→确认→详情可下载）
++        // 确认后回详情页（旅程 2:搜索→确认→详情可下载）
+         _gameSelect = new GameSelectPageViewModel(navigateToDetail: _ => NavigateToModDetail());
+ 
+         // D5.3: 导航委托 PageNavigationService（返回栈+时序）
+@@ -61,7 +71,7 @@ public sealed class MainShellViewModel : ViewModelBase, IDisposable
+         NavigateDownloadsCommand = new RelayCommand(
+             () => AppHost.Navigation.Navigate<DownloadsPage>(
+                 () => new DownloadsPage { DataContext = _downloads }));
+-        // D5.4: 游戏选择页导航（契约 id MainShell_Nav_GameSelectButton)
++        // D5.4: 游戏选择页导航（保留契约 id MainShell_Nav_GameSelectButton)
+         NavigateGameSelectCommand = new RelayCommand(
+             () => AppHost.Navigation.Navigate<GameSelectPage>(
+                 () => new GameSelectPage { DataContext = _gameSelect }));
+diff --git a/swdm2/src/Swdm2.App/Views/GameSelectPage.xaml b/swdm2/src/Swdm2.App/Views/GameSelectPage.xaml
+deleted file mode 100644
+index 6f6d6ce..0000000
+--- a/swdm2/src/Swdm2.App/Views/GameSelectPage.xaml
++++ /dev/null
+@@ -1,55 +0,0 @@
+-<pages:PageBase x:Class="Swdm2.App.Views.GameSelectPage"
+-             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+-             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+-             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+-             xmlns:pages="clr-namespace:Swdm2.App.Ui.Pages"
+-             mc:Ignorable="d"
+-             d:DesignHeight="480" d:DesignWidth="840">
+-    <!--
+-      D5.4 游戏选择页（t2 §2.5;1.x 学费三 bug 防呆见 GameSelectPageViewModel）。
+-      AutomationId 契约=t3 §3.2 `<页面>_<语义>`（FlaUI 双语命中旅程锚点）。
+-      候选 ListBox 绑单一 ObservableCollection 实例=原地更新（无重绘闪烁）。
+-      颜色一律 DynamicResource swdm-*（t2 §1.4 不变量③）。
+-    -->
+-    <StackPanel Margin="16">
+-        <TextBlock Text="选择游戏" FontSize="18" FontWeight="Bold"
+-                   Foreground="{DynamicResource swdm-TextPrimaryBrush}"
+-                   Margin="0,0,0,12"/>
+-        <TextBox AutomationProperties.AutomationId="GameSelectPage_SearchBox"
+-                 Text="{Binding SearchTerm, UpdateSourceTrigger=PropertyChanged}"
+-                 KeyDown="SearchBox_KeyDown"
+-                 Padding="10,8" FontSize="14" Margin="0,0,0,4"/>
+-        <!-- 即时反馈状态（输入即刻变化，不等网络） -->
+-        <TextBlock AutomationProperties.AutomationId="GameSelectPage_StatusHint"
+-                   Text="{Binding StatusHint}" FontSize="12"
+-                   Foreground="{DynamicResource swdm-TextSecondaryBrush}"
+-                   Margin="0,0,0,8"/>
+-        <!-- 候选列表：原地更新（集合实例不变，ItemsControl 容器复用） -->
+-        <ListBox AutomationProperties.AutomationId="GameSelectPage_SuggestionList"
+-                 ItemsSource="{Binding Suggestions}"
+-                 MouseDoubleClick="SuggestionList_MouseDoubleClick"
+-                 Height="220" Margin="0,0,0,12">
+-            <ListBox.ItemTemplate>
+-                <DataTemplate>
+-                    <StackPanel Orientation="Horizontal" Margin="0,4">
+-                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
+-                                   Foreground="{DynamicResource swdm-TextPrimaryBrush}"
+-                                   VerticalAlignment="Center"/>
+-                        <TextBlock Text=" · " Foreground="{DynamicResource swdm-TextTertiaryBrush}"
+-                                   VerticalAlignment="Center"/>
+-                        <TextBlock Text="{Binding Id}" FontSize="12"
+-                                   Foreground="{DynamicResource swdm-TextSecondaryBrush}"
+-                                   VerticalAlignment="Center"/>
+-                    </StackPanel>
+-                </DataTemplate>
+-            </ListBox.ItemTemplate>
+-        </ListBox>
+-        <Button AutomationProperties.AutomationId="GameSelectPage_ConfirmButton"
+-                Content="确认选择"
+-                Command="{Binding ConfirmCommand}"
+-                Padding="20,8" FontSize="14" HorizontalAlignment="Left"
+-                Foreground="{DynamicResource swdm-TextOnAccentBrush}"
+-                Background="{DynamicResource swdm-Accent500Brush}"/>
+-    </StackPanel>
+-</pages:PageBase>
+diff --git a/swdm2/src/Swdm2.App/Views/GameSelectPage.xaml.cs b/swdm2/src/Swdm2.App/Views/GameSelectPage.xaml.cs
+deleted file mode 100644
+index 0b6a165..0000000
+--- a/swdm2/src/Swdm2.App/Views/GameSelectPage.xaml.cs
++++ /dev/null
+@@ -1,42 +0,0 @@
+-using System.Windows.Controls;
+-using System.Windows.Input;
+-using Swdm2.App.Ui.Pages;
+-using Swdm2.App.ViewModels;
+-using Swdm2.Core.Domain;
+-
+-namespace Swdm2.App.Views;
+-
+-/// <summary>
+-/// 游戏选择页（D5.4):联想搜索+中英别名归一化+即时反馈（1.x 三 bug 防呆见 VM)。
+-/// 回车/双击同入口=VM.HandleEnterKey/ConfirmSelection;回车时候选未到=挂起
+-/// （候选到达自动兑现，词不被静默丢弃——1.x 学费）。
+-/// </summary>
+-public partial class GameSelectPage : PageBase
+-{
+-    public GameSelectPage()
+-    {
+-        InitializeComponent();
+-
+-        // 设计期/无 DataContext 场景的回退 VM（真实装配由 MainWindow 工厂注入）
+-        DataContext ??= new GameSelectPageViewModel();
+-    }
+-
+-    private void SearchBox_KeyDown(object sender, KeyEventArgs e)
+-    {
+-        if (e.Key != Key.Enter)
+-            return;
+-        // 1.x 回车去重：候选未到时由 VM 挂起，候选到达自动选中（词不丢弃）
+-        if (DataContext is GameSelectPageViewModel vm)
+-            vm.HandleEnterKey();
+-        e.Handled = true;
+-    }
+-
+-    private void SuggestionList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+-    {
+-        if (sender is not ListBox list)
+-            return;
+-        if (list.SelectedItem is GameInfo game
+-            && DataContext is GameSelectPageViewModel vm)
+-            vm.ConfirmSelection(game);
+-    }
+-}
+diff --git a/swdm2/tests/Swdm2.UiTests/Tests/GameSelect/GameSelectPageViewModelTests.cs b/swdm2/tests/Swdm2.UiTests/Tests/GameSelect/GameSelectPageViewModelTests.cs
+deleted file mode 100644
+index 1bd9869..0000000
+--- a/swdm2/tests/Swdm2.UiTests/Tests/GameSelect/GameSelectPageViewModelTests.cs
++++ /dev/null
+@@ -1,192 +0,0 @@
+-using System.Collections.Specialized;
+-using System.Collections.Generic;
+-using System.Linq;
+-using System.Threading;
+-using System.Threading.Tasks;
+-using System.Windows;
+-using Swdm2.App.ViewModels;
+-using Swdm2.Core.Domain;
+-using Swdm2.Core.Results;
+-using Swdm2.Steam.Web;
+-using Xunit;
+-
+-namespace Swdm2.UiTests.Tests.GameSelect;
+-
+-/// <summary>
+-/// D5.4 游戏选择页验收（VM 逻辑层；FlaUI 双语命中旅程见 Smoke/GameSelectJourney)。
+-/// 1.x 三个用户 bug 的防呆断言（1.4.2 学费）：
+-/// ① 联想重做=候选集合原地 Clear+Add，引用永不换（ItemsControl 容器复用=无闪烁）
+-/// ② 即时反馈=输入即刻进入搜索态（同步，不等防抖/网络）
+-/// ③ 中英别名不命中=归一化（NFKC+小写+仅字母数字）双语命中
+-/// 附④回车去重：候选未达 Enter 挂起，候选到达自动兑现（词不静默丢弃）
+-/// + 重复确认同一游戏=幂等不重发。
+-/// </summary>
+-public sealed class GameSelectPageViewModelTests
+-{
+-    public GameSelectPageViewModelTests()
+-    {
+-        if (Application.Current is null)
+-            new Application();
+-    }
+-
+-    /// <summary>轮询等待条件成立（异步 continuation 在 ThreadPool 的时序容忍）。</summary>
+-    private static void WaitFor(Func<bool> predicate, TimeSpan timeout)
+-    {
+-        var deadline = DateTime.UtcNow + timeout;
+-        while (DateTime.UtcNow < deadline)
+-        {
+-            if (predicate())
+-                return;
+-            Thread.Sleep(20);
+-        }
+-    }
+-
+-    [WpfFact]
+-    public void Chinese_Alias_Hits_Dont_Starve_Bilingually()
+-    {
+-        var cn = GameAliasTable.Match("饥荒");
+-        Assert.Contains(cn, g => g.Id.Value == 219740);
+-
+-        var en = GameAliasTable.Match("Don't Starve");
+-        Assert.Contains(en, g => g.Id.Value == 219740);
+-
+-        // 归一化：全角/大小写/撇号/空格差异全部消除
+-        Assert.Equal(GameAliasTable.Normalize("饥荒"), GameAliasTable.Normalize("饥荒"));
+-        Assert.Equal("dontstarve", GameAliasTable.Normalize("Don't Starve"));
+-        Assert.Equal("dontstarve", GameAliasTable.Normalize("Ｄｏｎ＇ｔ　Ｓｔａｒｖｅ")); // 全角 NFKC
+-    }
+-
+-    [WpfFact]
+-    public void Search_Term_Changes_Give_Immediate_Search_Feedback()
+-    {
+-        var vm = new GameSelectPageViewModel();
+-        Assert.Equal("输入游戏名搜索（中英均可）", vm.StatusHint);
+-
+-        // ②即时反馈：输入即刻（同步、防抖 timer 尚未到点）进入搜索态
+-        vm.SearchTerm = "饥荒";
+-        Assert.True(vm.IsSearching);
+-        Assert.Equal("搜索中…", vm.StatusHint);
+-    }
+-
+-    [WpfFact]
+-    public void Suggestions_Update_In_Place_No_Reference_Swap()
+-    {
+-        var vm = new GameSelectPageViewModel();
+-        var collectionRef = vm.Suggestions;
+-        var changedEvents = 0;
+-        vm.Suggestions.CollectionChanged += (s, e) => changedEvents++;
+-
+-        vm.SearchTerm = "饥荒";
+-        vm.RaiseDebounceForTest();
+-        WaitFor(() => !vm.IsSearching, TimeSpan.FromSeconds(2));  // 让内部异步完成
+-
+-        // ①原地更新：同一集合实例（重绘闪烁=引用替换=1.x 联想重做 bug)
+-                Assert.Same(collectionRef, vm.Suggestions);
+-        Assert.True(vm.Suggestions.Count >= 1);
+-        Assert.Contains(vm.Suggestions, g => g.Id.Value == 219740);
+-        Assert.True(changedEvents >= 2);  // Clear(n)+Add(n) 事件=原地事件流
+-        Assert.False(vm.IsSearching);
+-        Assert.Contains("1 条候选", vm.StatusHint);
+-    }
+-
+-    [WpfFact]
+-    public void Empty_Term_Clears_Suggestions_In_Place()
+-    {
+-        var vm = new GameSelectPageViewModel();
+-        var collectionRef = vm.Suggestions;
+-
+-        vm.SearchTerm = "饥荒";
+-        vm.RaiseDebounceForTest();
+-        WaitFor(() => !vm.IsSearching, TimeSpan.FromSeconds(2));
+-        Assert.True(vm.Suggestions.Count >= 1);
+-
+-        // 清空=原地 Clear（引用不变；WaitFor 同时等状态文本=避免 Clear 与
+-        // 状态赋值之间的轮询间隙读到中间态）
+-        vm.SearchTerm = string.Empty;
+-        vm.RaiseDebounceForTest();
+-        WaitFor(() => vm.Suggestions.Count == 0
+-                       && vm.StatusHint == "输入游戏名搜索（中英均可）",
+-               TimeSpan.FromSeconds(2));
+-        Assert.Same(collectionRef, vm.Suggestions);
+-        Assert.Empty(vm.Suggestions);
+-        Assert.Equal("输入游戏名搜索（中英均可）", vm.StatusHint);
+-    }
+-
+-    [WpfFact]
+-    public void Enter_While_Candidates_Pending_Is_Honored_Not_Dropped()
+-    {
+-        var confirmed = new List<GameInfo>();
+-        var vm = new GameSelectPageViewModel(navigateToDetail: confirmed.Add);
+-
+-        // ④回车去重：候选未到达时 Enter→挂起（词不被静默丢弃，1.x 学费）
+-        vm.HandleEnterKey();
+-        Assert.True(vm.IsEnterPendingForTest);
+-
+-        vm.SearchTerm = "饥荒";
+-        vm.RaiseDebounceForTest();
+-        WaitFor(() => confirmed.Count > 0, TimeSpan.FromSeconds(2));
+-
+-        Assert.False(vm.IsEnterPendingForTest);
+-        Assert.Single(confirmed);
+-        Assert.Equal(219740, confirmed[0].Id.Value);
+-    }
+-
+-    [WpfFact]
+-    public void Confirm_Idempotent_For_Same_Game()
+-    {
+-        var confirmed = new List<GameInfo>();
+-        var vm = new GameSelectPageViewModel(navigateToDetail: confirmed.Add);
+-
+-        vm.SearchTerm = "饥荒";
+-        vm.RaiseDebounceForTest();
+-        WaitFor(() => !vm.IsSearching, TimeSpan.FromSeconds(2));
+-
+-        // 重复确认同一游戏=幂等不重发（回车去重同族）
+-        vm.ConfirmSelection();
+-        vm.ConfirmSelection();
+-        Assert.Single(confirmed);
+-
+-        // 换一个游戏=新确认生效
+-        vm.Suggestions.Clear();
+-        vm.Suggestions.Add(new GameInfo(new AppId(550), "Left 4 Dead 2"));
+-        vm.ConfirmSelection();
+-        Assert.Equal(2, confirmed.Count);
+-        Assert.Equal(550, confirmed[1].Id.Value);
+-    }
+-
+-    [WpfFact]
+-    public void Store_Search_Failure_Falls_Back_To_Local_Alias_Hints()
+-    {
+-        // 网络失败=本地兜底已显示+状态如实提示（A5 熔断语义同族）
+-        var failing = new FailingStoreSearchClient();
+-        var vm = new GameSelectPageViewModel(storeSearch: failing);
+-        vm.SearchTerm = "饥荒";
+-        vm.RaiseDebounceForTest();
+-        WaitFor(() => !vm.IsSearching, TimeSpan.FromSeconds(2));  // catch+末尾块都执行完
+-        
+-                Assert.Contains(vm.Suggestions, g => g.Id.Value == 219740);
+-        // 兜底证据=本地命中（catch 的过渡文本被末尾计数覆盖；数据层即证据）
+-        Assert.Contains("1 条候选", vm.StatusHint);
+-    }
+-
+-    [WpfFact]
+-    public void No_Match_Term_Reports_Honestly()
+-    {
+-        var vm = new GameSelectPageViewModel();
+-        vm.SearchTerm = "zzzzzzqqqqq无此游戏";
+-        vm.RaiseDebounceForTest();
+-        WaitFor(() => !vm.IsSearching, TimeSpan.FromSeconds(2));
+-        
+-        Assert.Empty(vm.Suggestions);
+-        Assert.Contains("无", vm.StatusHint);
+-        Assert.Contains("中英别名均未命中", vm.StatusHint);
+-    }
+-
+-    /// <summary>模拟 storesearch 永远失败的容器（网络熔断断言载体）。</summary>
+-    private sealed class FailingStoreSearchClient : IStoreSearchClient
+-    {
+-        public Task<Result<IReadOnlyList<GameInfo>, SteamError>> SearchGamesAsync(
+-            string term, CancellationToken ct = default)
+-            => throw new System.IO.IOException("simulated network failure");
+-    }
+-}
+diff --git a/swdm2/tests/Swdm2.UiTests/Tests/Smoke/GameSelectJourneySmokeTests.cs b/swdm2/tests/Swdm2.UiTests/Tests/Smoke/GameSelectJourneySmokeTests.cs
+deleted file mode 100644
+index 545993c..0000000
+--- a/swdm2/tests/Swdm2.UiTests/Tests/Smoke/GameSelectJourneySmokeTests.cs
++++ /dev/null
+@@ -1,165 +0,0 @@
+-using System.Diagnostics;
+-using System.IO;
+-using System.Linq;
+-using FlaUI.Core;
+-using FlaUI.Core.AutomationElements;
+-using FlaUI.Core.Capturing;
+-using FlaUI.Core.Input;
+-using FlaUI.Core.Tools;
+-using FlaUI.Core.WindowsAPI;
+-using FlaUI.UIA3;
+-using Swdm2.UiTests.Tests.Smoke;
+-using Xunit;
+-
+-namespace Swdm2.UiTests.Tests.Smoke; // [arch-20 补] bug 归属：visual-20 t43 进行中文件 VK 命名空间错（FlaUI 5=WindowsAPI.VirtualKeyShort) 阻断 t48 构建，trivial 修+归属注
+-
+-/// <summary>
+-/// 旅程 2:游戏选择页（D5.4/t43;补 P0 旅程 2 阻断缺口——qa t49 实证记录）。
+-/// 双语命中断言（任务验收口径）：
+-/// - 真实输入"饥荒"→联想出现含"Don't Starve"（中英别名归一化=1.x 学费 bug③防呆）
+-/// - 真实输入"Don't Starve"→同样命中（双向）→Enter 确认→回详情页
+-/// 原地更新断言（无重绘闪烁=1.x 学费 bug①):两次输入间 ListBox 条目集合变化
+-/// （改 Detail 时由逻辑层引用不变断言覆盖，见 GameSelectPageViewModelTests)。
+-/// 即时反馈（1.x 学费 bug②):StatusHint 输入即刻变化——FlaUI 轮询断言。
+-///
+-/// 环境容忍门（t28/t38/t49 同模式）：
+-/// Layer 1（沙箱可验证）：页面契约 id 在位（nav/searchbox/列表/确认钮）;
+-/// Layer 2（需桌面通道）：真实键盘输入（Unicode 注入+Enter)——沙箱 Capture 全黑=
+-/// 输入不路由门关，打印 ENV-DOWNGRADE + UIA 转储，桌面通道复跑。
+-/// Q10：失败截图落 TestArtifacts/。
+-/// </summary>
+-public sealed class GameSelectJourneySmokeTests
+-{
+-    /// <summary>旅程 2:双语命中（真实键盘输入层=桌面通道;逻辑层契约沙箱断言）。</summary>
+-    [WpfFact]
+-    public void Journey_2_Game_Select_Bilingual_Hit()
+-    {
+-        var exe = UiTestHelpers.ResolveAppExe();
+-        Assert.True(File.Exists(exe), $"app exe missing (build App first): {exe}");
+-
+-        var blankCapture = UiTestHelpers.MainScreenCaptureIsBlank();
+-        using var automation = new UIA3Automation();
+-        var app = Application.Launch(exe);
+-        try
+-        {
+-            var window = Retry.WhileNull(
+-                () => automation.GetDesktop()
+-                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell"))?.AsWindow(),
+-                TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.2)).Result;
+-            Assert.NotNull(window);
+-            window!.Focus();
+-
+-            // Layer 1:导航契约（D5.4 新增 MainShell_Nav_GameSelectButton)
+-            var navGameSelect = Retry.WhileNull(
+-                () => UiTestHelpers.VisibleElement(window, "MainShell_Nav_GameSelectButton"),
+-                TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
+-            Assert.NotNull(navGameSelect);
+-
+-            // 真实点击导航（Enter 键路径=沙箱已实证可行，同 P0_10b)
+-            navGameSelect!.Focus();
+-            Keyboard.Press(VirtualKeyShort.RETURN); Keyboard.Release(VirtualKeyShort.RETURN);
+-
+-            // 页面契约（Layer 1):搜索框/状态/列表/确认钮在位
+-            var searchBox = Retry.WhileNull(
+-                () => UiTestHelpers.VisibleElement(window, "GameSelectPage_SearchBox"),
+-                TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
+-            Assert.NotNull(searchBox);
+-            // 状态/列表初始可见；确认钮初始禁用（CanExecute=候选数>0,语义正确）单独断言
+-            foreach (var id in new[]
+-                     {
+-                         "GameSelectPage_StatusHint", "GameSelectPage_SuggestionList",
+-                     })
+-            {
+-                var found = Retry.WhileNull(
+-                    () => UiTestHelpers.VisibleElement(window, id),
+-                    TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
+-                if (found is null)
+-                {
+-                    Console.WriteLine($"DIAG journey2 missing element: {id}");
+-                    UiTestHelpers.DumpTree(window, "journey2 page elements");
+-                }
+-                Assert.NotNull(found);
+-            }
+-
+-            // 确认钮：在位（初始禁用=CanExecute 候选 0 条，PCL2/IDM 语义）+输入候选后转可用
+-            var confirmBtn = Retry.WhileNull(
+-                () => window.FindFirstDescendant(cf => cf.ByAutomationId("GameSelectPage_ConfirmButton")),
+-                TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
+-            Assert.NotNull(confirmBtn);
+-            Assert.False(confirmBtn!.IsEnabled);
+-
+-            if (blankCapture)
+-            {
+-                Console.WriteLine(
+-                    "ENV-DOWNGRADE: blank capture — no interactive desktop; bilingual type-input journey " +
+-                    "re-run on the desktop channel (t28/t38 gate, same as D3.3/D4.1).");
+-                UiTestHelpers.DumpTree(window, "env-downgrade: journey 2 input layer not executed");
+-                return;
+-            }
+-
+-            // Layer 2:真实 Unicode 输入"饥荒"（中英别名归一化=命中最深路径）
+-            searchBox!.Focus();
+-            Keyboard.Type("饥荒");
+-
+-            // 联想出现+双语命中（中→英）
+-            var suggestion = Retry.WhileNull(
+-                () => FirstSuggestionContaining(window, "Don't Starve"),
+-                TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.3)).Result;
+-            Assert.NotNull(suggestion);
+-            Console.WriteLine($"DIAG journey2 CN input hit: {suggestion!.Name}");
+-
+-            // 即时反馈状态文本（输入后应给出计数）
+-            var hint = UiTestHelpers.VisibleElement(window, "GameSelectPage_StatusHint");
+-            Assert.NotNull(hint);
+-            Assert.Contains("候选", hint!.Name);
+-
+-            // Enter 确认→回详情页（PageNavigationService 110→30ms+动画）
+-            Keyboard.Press(VirtualKeyShort.RETURN); Keyboard.Release(VirtualKeyShort.RETURN);
+-            var detail = Retry.WhileNull(
+-                () => UiTestHelpers.VisibleElement(window, "ModDetailPage_TitleText"),
+-                TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
+-            Assert.NotNull(detail);
+-
+-            // 反向命中：英→中（"Don't Starve" 同样命中同一游戏）
+-            searchBox = UiTestHelpers.VisibleElement(window, "GameSelectPage_SearchBox");
+-            // 回到游戏选择页（返回栈/导航）
+-            var navAgain = UiTestHelpers.VisibleElement(window, "MainShell_Nav_GameSelectButton");
+-            navAgain!.Focus();
+-            Keyboard.Press(VirtualKeyShort.RETURN); Keyboard.Release(VirtualKeyShort.RETURN);
+-            searchBox = Retry.WhileNull(
+-                () => UiTestHelpers.VisibleElement(window, "GameSelectPage_SearchBox"),
+-                TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
+-            Assert.NotNull(searchBox);
+-            searchBox!.Focus();
+-            Keyboard.Press(VirtualKeyShort.CONTROL); Keyboard.Press(VirtualKeyShort.KEY_A); Keyboard.Release(VirtualKeyShort.KEY_A); Keyboard.Release(VirtualKeyShort.CONTROL); Keyboard.Press(VirtualKeyShort.DELETE); Keyboard.Release(VirtualKeyShort.DELETE);
+-            Keyboard.Type("Don't Starve");
+-            var suggestionEn = Retry.WhileNull(
+-                () => FirstSuggestionContaining(window, "Don't Starve"),
+-                TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.3)).Result;
+-            Assert.NotNull(suggestionEn);
+-            Console.WriteLine($"DIAG journey2 EN input hit: {suggestionEn!.Name}");
+-        }
+-        catch (Exception ex) when (ex is not Xunit.Sdk.XunitException)
+-        {
+-            var path = Path.Combine(
+-                Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "TestArtifacts")),
+-                $"fail_{nameof(Journey_2_Game_Select_Bilingual_Hit)}.png");
+-            try { FlaUI.Core.Capturing.Capture.MainScreen().ToFile(path); } catch { }
+-            throw;
+-        }
+-        finally
+-        {
+-            try { app?.Kill(); } catch { }
+-        }
+-    }
+-
+-    /// <summary>联想列表第一条含指定名称的条目（双语判定辅助）。</summary>
+-    private static AutomationElement? FirstSuggestionContaining(Window window, string nameFragment)
+-    {
+-        var list = UiTestHelpers.VisibleElement(window, "GameSelectPage_SuggestionList");
+-        if (list is null)
+-            return null;
+-        var children = list.FindAllChildren();
+-        return children.FirstOrDefault(c => (c.Name ?? string.Empty).Contains(nameFragment));
+-    }
+-}

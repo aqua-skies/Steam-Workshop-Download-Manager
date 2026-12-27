@@ -1,4 +1,5 @@
 using Swdm2.Core.Results;
+using Swdm2.Core.Domain;
 
 namespace Swdm2.Steam.Workshop;
 
@@ -20,4 +21,13 @@ public interface IWorkshopUpdateSource
     /// <returns>成功=更新候选列表（深拷贝出口语义；可为空）;失败=SteamError。</returns>
     Task<Result<IReadOnlyList<ModUpdateCandidate>, SteamError>> CheckUpdatesAsync(
         IReadOnlyList<InstalledModSnapshot> installed, CancellationToken ct = default);
+    async Task<Result<WorkshopUpdateReport, SteamError>> CheckReportAsync(
+        IReadOnlyList<InstalledModSnapshot> installed, bool forceRefresh = false, CancellationToken ct = default)
+    {
+        var result = await CheckUpdatesAsync(installed, ct).ConfigureAwait(false);
+        return result.IsOk
+            ? Result<WorkshopUpdateReport, SteamError>.Ok(new WorkshopUpdateReport(result.Value!, installed.Where(item => !item.BaselineVerified && !result.Value!.Any(candidate => candidate.ItemId == item.ItemId))
+                .ToDictionary(item => item.ItemId, _ => "待核验：缺少可信安装基线。")))
+            : Result<WorkshopUpdateReport, SteamError>.Fail(result.Error ?? SteamError.Network);
+    }
 }

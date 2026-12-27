@@ -10,6 +10,12 @@ public interface IOffsetFileWriter : IAsyncDisposable
     /// <summary>偏移直写（无拼接）。</summary>
     Task WriteAtAsync(long offset, ReadOnlyMemory<byte> data, CancellationToken ct = default);
 
+    /// <summary>
+    /// DL-1：段完成 flush 语义——把已写入字节冲到磁盘（清托管缓冲+FlushFileBuffers）。
+    /// 不变量：调用方保证「段标 Done（并持久化到 .download）之前」先调用本方法。
+    /// </summary>
+    Task FlushAsync(CancellationToken ct = default);
+
     /// <summary>完成：刷新+关闭（产物路径在任务完成前不能被库扫描=D10,下游职责）。</summary>
     Task CompleteAsync(CancellationToken ct = default);
 
@@ -78,6 +84,14 @@ public sealed class OffsetFileWriter : IOffsetFileWriter
     }
 
     public async Task CompleteAsync(CancellationToken ct = default)
+    {
+        await _writeGate.WaitAsync(ct).ConfigureAwait(false);
+        try { await _file.FlushAsync(ct).ConfigureAwait(false); }
+        finally { _writeGate.Release(); }
+    }
+
+    /// <summary>DL-1：段完成 flush——清托管缓冲+FlushFileBuffers 到磁盘（与 CompleteAsync 同实现，语义为段级即时落盘）。</summary>
+    public async Task FlushAsync(CancellationToken ct = default)
     {
         await _writeGate.WaitAsync(ct).ConfigureAwait(false);
         try { await _file.FlushAsync(ct).ConfigureAwait(false); }

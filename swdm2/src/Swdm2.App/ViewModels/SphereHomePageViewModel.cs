@@ -1,7 +1,10 @@
 using System.Collections.ObjectModel;
 using System.Windows.Media.Imaging;
 using System.Windows.Media;
+using Swdm2.App.Boot;
 using Swdm2.App.Games;
+using Swdm2.App.Ui.Pages;
+using Swdm2.Core.Domain;
 using System.Windows;
 using System.Windows.Input;
 using Swdm2.App.Ui.Controls.HomeSphere;
@@ -70,7 +73,24 @@ public sealed class SphereHomePageViewModel : ViewModelBase
         StartGameCommand = new RelayCommand(
             () => startGame?.Invoke(),
             () => _defaultGame?.Current is not null);
-        DownloadModCommand = new RelayCommand(() => downloadMod?.Invoke());
+        // G-IA M-IA2（R12 联动）：「下载 mod」快速通道入口改向=GameHubPage（工坊分区
+        // 方向；分区主体属 M-IA3，本次仅入口指向游戏主页）。已绑定且 AppId>0=直达
+        // 该游戏主页（Navigate 双栈重载=游戏区挂树）；未绑定=保留注入旧链（选游戏页）。
+        // MainShellViewModel 冻结（sysfeat+SN-13，M-IA3 时点）→ 本 VM 侧自导航落定
+        // （AppHost 直引=顶栏命令同范式；解冻后收口回注入式 downloadMod 回调）。
+        DownloadModCommand = new RelayCommand(() =>
+        {
+            var g = _defaultGame?.Current;
+            if (g is { AppId: > 0 })
+            {
+                var gameId = new AppId(g.AppId);
+                AppHost.Navigation.Navigate<GameHubPage>(
+                    gameId,
+                    () => new GameHubPage { GameId = gameId, GameName = g.Title });
+                return;
+            }
+            downloadMod?.Invoke(); // 未绑定=旧链（注入回调→选游戏页）
+        });
 
         // D5.20c/t64:默认游戏即时响应（订阅变更=设置页绑定后主页立即刷新）
         if (_defaultGame is not null)
@@ -124,7 +144,7 @@ public sealed class SphereHomePageViewModel : ViewModelBase
                 }
                 catch
                 {
-                    tileIcon = null; // URL 构造失败=诚实空（控件材质紫色 fallback）
+                    tileIcon = null; // 下载无法启动时由球面显示游戏名。
                 }
             }
             Tiles.Add(new SphereGameTile
@@ -132,6 +152,7 @@ public sealed class SphereHomePageViewModel : ViewModelBase
                 AppId = g.AppId,
                 Title = g.Title,
                 Icon = tileIcon,
+                IsSteamHeader = true,
                 AssignedTriangles = new[] { 0 },
             });
         }

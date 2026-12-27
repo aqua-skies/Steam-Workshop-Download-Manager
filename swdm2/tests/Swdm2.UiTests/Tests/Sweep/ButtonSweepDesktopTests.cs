@@ -32,7 +32,7 @@ public sealed class ButtonSweepDesktopTests
         {
             var window = Retry.WhileNull(
                 () => automation.GetDesktop()
-                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell"))?.AsWindow(),
+                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell").And(cf.ByProcessId(app.ProcessId)))?.AsWindow(),
                 TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.2)).Result;
             Assert.NotNull(window);
             window!.Focus();
@@ -41,14 +41,16 @@ public sealed class ButtonSweepDesktopTests
             UiTestHelpers.DumpTree(window, "sweep: 主页 SphereHome");
 
             // 逐页导航+转储（导航钮自身=第一个被实测的按钮：enabled+点击有反馈=页面切换）
+            // M-IA5 T3（§1.3 顶栏 8→5）：Browse/GameSelect/ModDetail 常驻钮已移除——
+            // 浏览/详情/游戏选择三页改由主旅程链到达（UiTestHelpers.NavigateTo*
+            // =球体默认卡→GameSelect 确认→GameHub 工坊分区→条目详情），主页=新增
+            // 元组（顶栏保留钮 R10 契约全覆盖）。
             foreach (var (label, navId) in new[]
             {
-                ("浏览", "MainShell_Nav_BrowseButton"),
-                ("详情", "MainShell_Nav_ModDetailButton"),
+                ("主页", "MainShell_Nav_HomeButton"),
                 ("下载", "MainShell_Nav_DownloadsButton"),
                 ("库", "MainShell_Nav_LibraryButton"),
                 ("设置", "MainShell_Nav_SettingsButton"),
-                ("游戏选择", "MainShell_Nav_GameSelectButton"),
             })
             {
                 var nav = Retry.WhileNull(

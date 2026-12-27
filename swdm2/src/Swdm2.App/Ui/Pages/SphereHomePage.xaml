@@ -8,25 +8,27 @@
              mc:Ignorable="d"
              d:DesignHeight="640" d:DesignWidth="960"
              Background="{DynamicResource swdm-SurfaceCanvasBrush}">
-    <!--
-      D5.15 球体主页（t2 v1.4 §2.8/2.9 行号级规格）：
-      - 左：默认游戏卡（独立卡非顶置固定 §2.9 四槽位：名/图标/开始钮/下载mod 直通；空态灰字）
-      - 右：球体区（液态玻璃半透明黑底=不依赖 Mica,兼容 D5.3 弃 FluentWindow 裁决）
-      - 切页退场动画 §2.8.4 由宿主触发（SphereHomePage_ExitStoryboard)
-      - 全局圆弧（§2.10 A6):主页容器 CornerRadius 8
-    -->
-    <Grid>
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="300"/>
-            <ColumnDefinition Width="*"/>
-        </Grid.ColumnDefinitions>
+    <Grid ClipToBounds="True">
+        <sphere:HomeSphereControl x:Name="SphereHostControl"
+            AutomationProperties.AutomationId="SphereHome_HostShell"
+            GameTiles="{Binding Tiles}" GameTileClicked="{Binding TileClickedCommand}"/>
 
         <!-- 左侧：默认游戏卡（t62:§2.8 「左侧选项卡」实物=切页编排 TabStrip/TextPanel 目标；
              t65:TextPanel=内部 Grid/TabStrip=外壳 Border 分离=两相各自动画无跳变终值对齐） -->
-        <Border x:Name="LeftTabStrip" Grid.Column="0" Margin="16,20,8,20" CornerRadius="8"
-                Background="{DynamicResource swdm-SurfaceCardBrush}"
-                BorderBrush="{DynamicResource swdm-StrokeCardBrush}" BorderThickness="1">
-            <Grid x:Name="LeftTabStrip_Inner" Margin="16">
+        <Border x:Name="LeftTabStrip" Margin="24,32,0,24" Width="280" HorizontalAlignment="Left" VerticalAlignment="Top" Background="Transparent">
+          <Grid x:Name="CardVisual" RenderTransformOrigin="0.5,0.5">
+            <Grid.RenderTransform><TransformGroup>
+                <ScaleTransform x:Name="CardPressScale"/>
+                <TranslateTransform x:Name="CardFloatTransform"/>
+            </TransformGroup></Grid.RenderTransform>
+            <Border CornerRadius="14" IsHitTestVisible="False" Background="{DynamicResource swdm-GlassPanelBrush}">
+                <Border.Effect><DropShadowEffect Color="{DynamicResource swdm-GlassShadowColor}" BlurRadius="22" ShadowDepth="7" Opacity="0.35"/></Border.Effect>
+            </Border>
+            <Border CornerRadius="14"
+                Background="{DynamicResource swdm-GlassPanelBrush}"
+                BorderBrush="{DynamicResource swdm-GlassEdgeBrush}" BorderThickness="1">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <Grid x:Name="LeftTabStrip_Inner" Margin="18">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
@@ -34,47 +36,46 @@
                 </Grid.RowDefinitions>
                 <!-- §2.9 独立卡槽位 i 名 -->
                 <TextBlock Grid.Row="0" AutomationProperties.AutomationId="DefaultGameCard_TitleText"
-                           Text="{Binding DefaultGameTitle}" FontSize="15" FontWeight="Bold"
+                           Text="{Binding DefaultGameTitle}" FontSize="18" FontWeight="Bold"
                            Foreground="{DynamicResource swdm-TextPrimaryBrush}"
                            TextWrapping="Wrap" Margin="0,0,0,10"/>
-                <!-- §2.9 槽位 ii 图标（在上）+空态灰字 -->
-                <Border Grid.Row="1" Width="64" Height="64" HorizontalAlignment="Left" Margin="0,0,0,12"
-                        CornerRadius="8"
-                        Background="{DynamicResource swdm-SurfaceRaisedBrush}">
-                    <Image AutomationProperties.AutomationId="DefaultGameCard_IconImage"
-                           Source="{Binding DefaultGameIcon}" Stretch="Uniform" Margin="4"/>
-                </Border>
-                <TextBlock Grid.Row="1" AutomationProperties.AutomationId="DefaultGameCard_EmptyHint"
-                           Text="无默认游戏，前往设置"
-                           Visibility="{Binding EmptyHintVisibility}"
-                           FontSize="12" Margin="0,8,0,0"
-                           Foreground="{DynamicResource swdm-TextTertiaryBrush}" MouseLeftButtonDown="EmptyHint_Click" Cursor="Hand"/>
+                <!-- §2.9 槽位 ii 图标（在上）+空态引导（M-IA2：选择/添加游戏两入口） -->
+                <StackPanel Grid.Row="1" Margin="0,0,0,12">
+                    <Border Width="240" Height="112" HorizontalAlignment="Left" Margin="0,0,0,8"
+                            CornerRadius="8"
+                            Background="{DynamicResource swdm-SurfaceRaisedBrush}">
+                        <Border.Style><Style TargetType="Border"><Style.Triggers>
+                            <DataTrigger Binding="{Binding DefaultGameIcon}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                        </Style.Triggers></Style></Border.Style>
+                        <Image AutomationProperties.AutomationId="DefaultGameCard_IconImage"
+                               Source="{Binding DefaultGameIcon}" Stretch="UniformToFill"/>
+                    </Border>
+                    <!-- M-IA2 空态（g_ia_plan §3）：引导选择/添加游戏（R12 后半） -->
+                    <StackPanel x:Name="EmptyActions" Orientation="Horizontal" Visibility="{Binding EmptyHintVisibility}">
+                            <Button x:Name="ChooseGameButton" AutomationProperties.AutomationId="DefaultGameCard_ChooseGameLink"
+                                    Content="选择游戏" Style="{DynamicResource swdm-PrimaryButtonStyle}"
+                                    FontSize="12" Margin="0,0,8,0" Click="ChooseGame_Click"/>
+                            <Button AutomationProperties.AutomationId="DefaultGameCard_EmptyHint"
+                                    Content="前往设置添加" Style="{DynamicResource swdm-ButtonStyle}"
+                                    FontSize="12" Click="EmptyHint_Click"/>
+                    </StackPanel>
+                </StackPanel>
                 <!-- §2.9 槽位 iii 开始钮 + iv「下载 mod」直通 -->
                 <StackPanel Grid.Row="2" Orientation="Vertical" Margin="0,4,0,0">
-                    <Button AutomationProperties.AutomationId="DefaultGameCard_StartButton"
+                    <Button x:Name="StartGameButton" AutomationProperties.AutomationId="DefaultGameCard_StartButton"
+                            Style="{DynamicResource swdm-ButtonStyle}"
                             Content="开始游戏" Padding="12,6" Margin="0,0,0,8"
-                            Command="{Binding StartGameCommand}"
-                            Foreground="{DynamicResource swdm-TextOnAccentBrush}"
-                            Background="{DynamicResource swdm-Accent500Brush}"/>
+                            Command="{Binding StartGameCommand}"/>
                     <Button AutomationProperties.AutomationId="DefaultGameCard_DownloadModButton"
+                            Style="{DynamicResource swdm-ButtonStyle}"
                             Content="下载 mod" Padding="12,6"
-                            Command="{Binding DownloadModCommand}"
-                            Foreground="{DynamicResource swdm-TextOnAccentBrush}"
-                            Background="{DynamicResource swdm-SurfaceRaisedBrush}"/>
+                            Command="{Binding DownloadModCommand}"/>
                 </StackPanel>
             </Grid>
+            </ScrollViewer>
+            </Border>
+          </Grid>
         </Border>
 
-        <!-- 右侧：球体区（液态玻璃半透明黑底;t62 切页编排=SphereHostControl 即 MainArea 目标） -->
-        <!-- 2.0.2:硬编码 #14000000→令牌 swdm-SphereScrim(Themes/Common.xaml;视觉同色值不变） -->
-        <Border Grid.Column="1" Margin="8,20,20,20" CornerRadius="8" ClipToBounds="True">
-            <Border.Background>
-                <DynamicResource ResourceKey="swdm-SphereScrim"/>
-            </Border.Background>
-            <sphere:HomeSphereControl x:Name="SphereHostControl"
-                                      AutomationProperties.AutomationId="SphereHome_HostShell"
-                                      GameTiles="{Binding Tiles}"
-                                      GameTileClicked="{Binding TileClickedCommand}"/>
-        </Border>
     </Grid>
 </pages:PageBase>

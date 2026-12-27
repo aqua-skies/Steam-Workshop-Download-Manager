@@ -12,13 +12,18 @@ public sealed record CollectionDetails
     public string Title { get; init; } = string.Empty;
 
     /// <summary>递归展开后的全部后代物品 id（嵌套集合已展平；ReadOnlyList 防御性拷贝）。</summary>
-    public IReadOnlyList<PublishedFileId> ChildIds { get; init; } = Array.Empty<PublishedFileId>();
+    private readonly IReadOnlyList<PublishedFileId> _childIds = Array.AsReadOnly(Array.Empty<PublishedFileId>());
+    public IReadOnlyList<PublishedFileId> ChildIds
+    {
+        get => _childIds;
+        init => _childIds = Array.AsReadOnly((value ?? Array.Empty<PublishedFileId>()).ToArray());
+    }
 
     public CollectionDetails(PublishedFileId id, string title, IEnumerable<PublishedFileId>? childIds = null)
     {
         Id = id;
         Title = title;
-        ChildIds = (childIds ?? Enumerable.Empty<PublishedFileId>()).ToArray();
+        _childIds = Array.AsReadOnly((childIds ?? Enumerable.Empty<PublishedFileId>()).ToArray());
     }
 
     public bool Equals(CollectionDetails? other)

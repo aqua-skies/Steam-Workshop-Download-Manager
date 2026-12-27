@@ -3,7 +3,7 @@ using Swdm2.Core.Domain;
 namespace Swdm2.Downloads.Queue;
 
 /// <summary>
-/// 下载任务状态机（D3.1，spec §3.4 七态）。
+/// 下载任务状态机（D3.1，spec §3.4 八态）。
 /// 转移表：待定→排队→下载中→（暂停/取消/失败）→完成。
 /// 终态（Completed/Cancelled/Failed/... 详见 <see cref="DownloadStateMachine"/>）不可再转移。
 /// </summary>
@@ -27,7 +27,7 @@ public enum DownloadState
     /// <summary>取消（终态）。</summary>
     Cancelled,
 
-    /// <summary>失败（终态；可重试回 Queued——1.x 学费：失败任务不可原地直接重下）。</summary>
+    /// <summary>失败（可重试回 Queued——1.x 学费：失败任务不可原地直接重下；终态仅 Completed/Cancelled，见 IsTerminal)。</summary>
     Failed,
 
     /// <summary>完成（终态）。</summary>
@@ -52,7 +52,7 @@ public static class DownloadStateMachine
         {
             [DownloadState.Pending] = new HashSet<DownloadState> { DownloadState.Queued, DownloadState.Cancelled },
             [DownloadState.Queued] = new HashSet<DownloadState> { DownloadState.Preparing, DownloadState.Cancelled },
-            [DownloadState.Preparing] = new HashSet<DownloadState> { DownloadState.Downloading, DownloadState.Cancelled },
+            [DownloadState.Preparing] = new HashSet<DownloadState> { DownloadState.Downloading, DownloadState.Paused, DownloadState.Cancelled },
             [DownloadState.Downloading] = new HashSet<DownloadState>
             {
                 DownloadState.Paused, DownloadState.Completed, DownloadState.Failed, DownloadState.Cancelled,
@@ -88,6 +88,7 @@ public sealed class DownloadTaskEntry
 {
     private readonly object _gate = new();
     private DownloadState _state = DownloadState.Pending;
+    internal object SyncRoot => _gate;
 
     /// <summary>任务不可变快照（C1)。</summary>
     public DownloadTask Task { get; }
@@ -112,6 +113,17 @@ public sealed class DownloadTaskEntry
             DownloadStateMachine.EnsureCanTransition(_state, target);
             _state = target;
             return target;
+        }
+    }
+
+    /// <summary>Atomic conditional transition; competing stop/resume requests cannot overwrite one another.</summary>
+    public bool TryTransitionTo(DownloadState expected, DownloadState target)
+    {
+        lock (_gate)
+        {
+            if (_state != expected || !DownloadStateMachine.CanTransition(_state, target)) return false;
+            _state = target;
+            return true;
         }
     }
 

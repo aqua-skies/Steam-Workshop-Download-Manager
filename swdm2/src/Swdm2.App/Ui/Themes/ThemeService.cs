@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using System.Windows;
 using Microsoft.Win32;
@@ -23,11 +23,19 @@ public sealed class ThemeService
     // 不带组件名的 pack URI 无法定位资源；带组件名在真 App 进程同效）。
     private const string DarkPath = "pack://application:,,,/Swdm2.App;component/Ui/Themes/Dark.xaml";
     private const string LightPath = "pack://application:,,,/Swdm2.App;component/Ui/Themes/Light.xaml";
-    private const string ThemeMarker = "Ui/Themes/";
+    private static bool IsPalette(Uri? source)
+    {
+        if (source is null) return false;
+        var path = source.OriginalString;
+        return new[] { "Light.xaml", "Dark.xaml" }.Any(name =>
+            string.Equals(path, $"pack://application:,,,/Swdm2.App;component/Ui/Themes/{name}", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(path, $"pack://application:,,,/Ui/Themes/{name}", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(path, $"/Swdm2.App;component/Ui/Themes/{name}", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(path.TrimStart('/'), $"Ui/Themes/{name}", StringComparison.OrdinalIgnoreCase));
+    }
 
-    // D5.19/t62:默认=Light「薄荷清晨」（用户 2026-10-03 亲定配色A;
-    // 原 Dark 默认=用户看到暗绿底与"活跃轻松轻盈"裁定相悖="看不清"根因之一）
-    public SwdmTheme Current { get; private set; } = SwdmTheme.Light;
+    // Nov 2026 user direction: blue-black console by default; explicit Light remains available.
+    public SwdmTheme Current { get; private set; } = SwdmTheme.Dark;
 
     /// <summary>当前生效的主题（FollowSystem 解析后的实际值）。</summary>
     public SwdmTheme ResolvedTheme =>
@@ -46,19 +54,12 @@ public sealed class ThemeService
         var resources = Application.Current?.Resources;
         if (resources is null) return;
 
-        var staleEntries = resources.MergedDictionaries
-            .Where(d => d.Source is not null
-                        && d.Source.OriginalString.Contains(ThemeMarker)
-                        && !d.Source.OriginalString.EndsWith("Common.xaml", StringComparison.Ordinal)
-                        && !d.Source.OriginalString.EndsWith("Accent.xaml", StringComparison.Ordinal))
-            .ToList();
+        // Load first so a missing palette cannot discard the currently working theme.
+        var palette = new ResourceDictionary { Source = new Uri(newPath, UriKind.Absolute) };
+        var staleEntries = resources.MergedDictionaries.Where(d => IsPalette(d.Source)).ToList();
         foreach (var stale in staleEntries)
             resources.MergedDictionaries.Remove(stale);
-
-        resources.MergedDictionaries.Add(new ResourceDictionary
-        {
-            Source = new Uri(newPath, UriKind.Absolute)
-        });
+        resources.MergedDictionaries.Add(palette);
         Current = theme;
     }
 

@@ -13,11 +13,12 @@ public partial class LibraryPage : PageBase
     {
         InitializeComponent();
         Loaded += OnLoaded;
+        Unloaded += (_, _) => (DataContext as LibraryPageViewModel)?.CancelInFlight();
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         if (DataContext is LibraryPageViewModel vm)
-            _ = vm.LoadAsync();
+            _ = vm.LoadAsync(checkForUpdates: true);
     }
 }

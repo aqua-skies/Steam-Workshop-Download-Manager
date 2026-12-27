@@ -149,19 +149,39 @@ public sealed class AnimationKitTests
         Assert.Equal(PageTransitionOrchestrator.TransitionState.ForwardExiting, orch.State);
     }
 
-    // ===== A4 过冲回弹 =====
+    // ===== A4 过冲回弹（2.1 M4 · 债#16 修正：0.94→1.03→1 假过冲关键帧 → OutBack 曲线真实过冲）=====
 
     [WpfFact]
-    public void A4_Keyframes_Match_Spec_0_94_1_03_1()
+    public void A4_Entry_Curve_Real_Overshoot_From_Easing()
     {
-        var keys = Overshoot.BuildKeyframes();
-        Assert.Equal(3, keys.Count);
-        Assert.Equal(0.0, keys[0].TimeFraction);
-        Assert.Equal(Overshoot.FromScale, keys[0].Scale);
-        Assert.Equal(Overshoot.PeakKeyTimeFraction, keys[1].TimeFraction);
-        Assert.Equal(Overshoot.PeakScale, keys[1].Scale);
-        Assert.Equal(1.0, keys[2].TimeFraction);
-        Assert.Equal(Overshoot.FinalScale, keys[2].Scale);
+        // 过冲由 SwdmOutBackEase 曲线产生，非关键帧堆叠：端点=0.94/1
+        Assert.Equal(Overshoot.FromScale, Overshoot.SampleEntryScale(0.0));
+        Assert.Equal(Overshoot.FinalScale, Overshoot.SampleEntryScale(1.0));
+        // 真实过冲存在：峰值 > 1
+        var peak = 0.0; var peakT = 0.0;
+        for (var i = 1; i <= 20000; i++)
+        {
+            var t = i / 20000.0;
+            var s = Overshoot.SampleEntryScale(t);
+            if (s > peak) { peak = s; peakT = t; }
+        }
+        Assert.True(peak > Overshoot.FinalScale, "entry curve must overshoot above final scale");
+        // 峰值=PCL2 Middle 档真值（0.94+0.06×1.25805≈1.0155 @ ≈53.9% 时长；非旧关键帧 1.03@70%）
+        Assert.Equal(0.94 + 0.06 * 1.25805, peak, 0.01);
+        Assert.Equal(0.5385, peakT, 0.02);
+        // 有效时间 1/3 不变量：t=1/3 恰好到达终值（回弹段严格在其后）
+        Assert.Equal(1.0, Overshoot.SampleEntryScale(1.0 / 3.0), 1e-9);
+        // 在位使用：PopIn 与模型采样同一曲线来源
+        Assert.IsType<SwdmOutBackEase>(Overshoot.CreateEase());
+        Assert.Equal(SwdmOutBackEase.DefaultPower, Overshoot.CreateEase().Power);
+    }
+
+    [WpfFact]
+    public void A4_PopOut_Does_Not_Throw_With_OutBack()
+    {
+        var card = new Border();
+        Overshoot.PopOut(card); // 1→0.94+淡出，同 OutBack 曲线（PCL2 退出平价）
+        Assert.NotNull(card.RenderTransform as ScaleTransform);
     }
 
     [WpfFact]
@@ -201,19 +221,21 @@ public sealed class AnimationKitTests
         Assert.False(TitleButtonHover.GetEnable(btn));
     }
 
-    // ===== A6 全局圆弧令牌（v1.4 §2.10 A6:卡 8/钮 6/输入 4/泡泡 6) =====
+    // Latest user console direction supersedes the legacy mint geometry.
 
     [WpfFact]
-    public void A6_Radius_Tokens_Match_Spec_V1_4()
+    public void A6_Console_Radius_Tokens_Keep_Geometry_Aliases_And_Control_Resources_Consistent()
     {
         var path = Path.Combine(ResolveRoot().FullName,
             "swdm2/src/Swdm2.App/Ui/Themes/Common.xaml");
         var xaml = File.ReadAllText(path);
         var dict = (ResourceDictionary)XamlReader.Parse(xaml);
-        Assert.Equal(4.0, dict["swdm-RadiusXs"]);   // 输入 4
-        Assert.Equal(6.0, dict["swdm-RadiusSm"]);   // 泡泡 6
-        Assert.Equal(6.0, dict["swdm-RadiusMd"]);   // 钮 6
-        Assert.Equal(8.0, dict["swdm-RadiusLg"]);   // 卡 8
+        Assert.Equal(8.0, dict["swdm-RadiusXs"]);
+        Assert.Equal(9.0, dict["swdm-RadiusMd"]);
+        Assert.Equal(14.0, dict["swdm-RadiusLg"]);
+        Assert.Equal(new CornerRadius((double)dict["swdm-RadiusXs"]), dict["swdm-InputCornerRadius"]);
+        Assert.Equal(new CornerRadius((double)dict["swdm-RadiusMd"]), dict["swdm-ButtonCornerRadius"]);
+        Assert.Equal(new CornerRadius((double)dict["swdm-RadiusLg"]), dict["swdm-CardCornerRadius"]);
     }
 
     // ===== 帧采样门 =====

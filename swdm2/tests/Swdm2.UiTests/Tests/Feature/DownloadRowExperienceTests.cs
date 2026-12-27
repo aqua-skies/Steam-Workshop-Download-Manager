@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using FlaUI.Core;
 using FlaUI.Core.AutomationElements;
 using FlaUI.Core.Capturing;
@@ -45,34 +45,23 @@ public sealed class DownloadRowExperienceTests
         {
             var window = Retry.WhileNull(
                 () => automation.GetDesktop()
-                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell"))?.AsWindow(),
+                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell").And(cf.ByProcessId(app.ProcessId)))?.AsWindow(),
                 TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.2)).Result;
             Assert.NotNull(window);
             window!.Focus();
 
             // Layer 1：详情页经「浏览→条目详情」链进入（t67 后产品流程：ModDetail
             // 直达无下载钮=需真实 id;模板=BrowseItemActionsDesktopTests L51-84)。
-            var navBrowse = Retry.WhileNull(
-                () => UiTestHelpers.VisibleElement(window, "MainShell_Nav_BrowseButton"),
-                TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.2)).Result;
-            Assert.NotNull(navBrowse);
-            navBrowse!.AsButton().Invoke();
-            var itemDetail = Retry.WhileNull(
-                () => UiTestHelpers.VisibleElement(window, "WorkshopBrowsePage_Item_DetailButton"),
-                TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
-            if (itemDetail is null)
+            // M-IA5 T3：顶栏 Browse 常驻钮已移除=主旅程链公共化
+            // （UiTestHelpers.NavigateToModDetail 返回详情页下载钮）
+            var downloadButton = UiTestHelpers.NavigateToModDetail(window);
+            if (downloadButton is null)
             {
                 Console.WriteLine(
                     "ENV-DOWNGRADE: browse items not materialized (real source unreachable)");
                 UiTestHelpers.DumpTree(window, "env-downgrade: browse item chain not executed");
                 return;
             }
-            itemDetail!.AsButton().Invoke();
-
-            var downloadButton = Retry.WhileNull(
-                () => UiTestHelpers.VisibleElement(window, "ModDetailPage_DownloadButton"),
-                TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.2)).Result;
-            Assert.NotNull(downloadButton);
 
             if (blankCapture)
             {
@@ -153,21 +142,31 @@ public sealed class DownloadRowExperienceTests
                         TerminalStateLabels.Any(s => finalSample.State.TrimStart().StartsWith(s)),
                         $"字段必须真实刷新（≥2 个不同快照）或到达终态；observed: {string.Join(" | ", samples)}");
 
-            // #14 完成路径：终态=完成 → DownloadCompleteDialog（OkButton）真实点击关闭。
+            // Completion stays inline; the user explicitly requests the detail window.
             if (finalSample.State.TrimStart().StartsWith("完成"))
             {
+                Window? CompletionWindow() => automation.GetDesktop().FindFirstDescendant(cf =>
+                    cf.ByProcessId(app.ProcessId).And(cf.ByName("下载完成详情")))?.AsWindow();
+                Assert.Null(CompletionWindow());
+                var details = Retry.WhileNull(
+                    () => UiTestHelpers.VisibleElement(window, "DownloadsPage_TaskList_Item_CompletionButton"),
+                    TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.25)).Result;
+                Assert.NotNull(details);
+                Console.WriteLine($"DIAG completion-click enabled={details!.IsEnabled}; offscreen={details.IsOffscreen}; buttonBounds={details.BoundingRectangle}; windowBounds={window.BoundingRectangle}");
+                UiTestHelpers.RealClick(details!);
+                var dialogWindow = Retry.WhileNull(CompletionWindow,
+                    TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.25)).Result;
+                Assert.True(dialogWindow is not null, "Completion-details dialog did not appear within 10s after one physical click on a completed task.");
                 var ok = Retry.WhileNull(
-                    () => UiTestHelpers.VisibleElement(window, "OkButton"),
+                    () => UiTestHelpers.VisibleElement(dialogWindow!, "OkButton"),
                     TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.25)).Result;
                 Assert.NotNull(ok);
-                var dialogWindow = ok!.Parent;
-                Assert.NotNull(dialogWindow);   // 自绘 #255 载体窗口（A7）
                 UiTestHelpers.RealClick(ok!);
                 var closed = false;
                 var closeDeadline = DateTime.UtcNow.AddSeconds(8);
                 while (DateTime.UtcNow < closeDeadline)
                 {
-                    if (UiTestHelpers.VisibleElement(window, "OkButton") is null)
+                    if (CompletionWindow() is null)
                     {
                         closed = true;
                         break;
@@ -202,34 +201,21 @@ public sealed class DownloadRowExperienceTests
         {
             var window = Retry.WhileNull(
                 () => automation.GetDesktop()
-                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell"))?.AsWindow(),
+                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell").And(cf.ByProcessId(app.ProcessId)))?.AsWindow(),
                 TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.2)).Result;
             Assert.NotNull(window);
             window!.Focus();
 
-            // 导航到详情页（经浏览条目链=产品新流程；与第一测同模式）。
-            var navBrowse = Retry.WhileNull(
-                () => UiTestHelpers.VisibleElement(window, "MainShell_Nav_BrowseButton"),
-                TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.2)).Result;
-            Assert.NotNull(navBrowse);
-            navBrowse!.AsButton().Invoke();
-            var itemDetail = Retry.WhileNull(
-                () => UiTestHelpers.VisibleElement(window, "WorkshopBrowsePage_Item_DetailButton"),
-                TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
-            Assert.NotNull(itemDetail);
-            if (itemDetail is null)
+            // 导航到详情页（经浏览条目链=产品流程；与第一测同模式；M-IA5 T3 后
+            // 主旅程链=UiTestHelpers.NavigateToModDetail，返回详情页下载钮）。
+            var downloadButton = UiTestHelpers.NavigateToModDetail(window);
+            if (downloadButton is null)
             {
                 Console.WriteLine(
                     "ENV-DOWNGRADE: browse items not materialized (real source unreachable)");
                 UiTestHelpers.DumpTree(window, "env-downgrade: browse item chain not executed");
                 return;
             }
-            itemDetail!.AsButton().Invoke();
-
-            var downloadButton = Retry.WhileNull(
-                () => UiTestHelpers.VisibleElement(window, "ModDetailPage_DownloadButton"),
-                TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.2)).Result;
-            Assert.NotNull(downloadButton);
 
             if (blankCapture)
             {
@@ -319,7 +305,7 @@ public sealed class DownloadRowExperienceTests
             }
             Console.WriteLine(
                 $"DIAG #11/#12 pauseExercised={pauseExercised} resumeExercised={resumeExercised} " +
-                $"observedActive={observedActive} finalState={state}（沙箱快失败路径 pause 不可达=环境约束，桌面真旅程覆盖）");
+                $"observedActive={observedActive} finalState={state}（仅核对暂停/继续响应；下载成功由真实落盘旅程另验）");
         }
         catch (Exception ex) when (ex is not Xunit.Sdk.XunitException)
         {
@@ -353,8 +339,7 @@ public sealed class DownloadRowExperienceTests
             var dir = Path.Combine(AppContext.BaseDirectory, "TestArtifacts");
             Directory.CreateDirectory(dir);
             var path = Path.Combine(dir, $"fail_{testName}_{DateTime.Now:HHmmss}.png");
-            Capture.MainScreen().ToFile(path);
-            Console.WriteLine($"DIAG Q10 failure screenshot: {path}");
+            Swdm2.UiTests.OwnedWindowFailureCapture.Save(path);
         }
         catch
         {

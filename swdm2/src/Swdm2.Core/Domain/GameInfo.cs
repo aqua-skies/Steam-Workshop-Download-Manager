@@ -13,7 +13,12 @@ public sealed record GameInfo
     public string Name { get; init; } = string.Empty;
 
     /// <summary>搜索别名（只读；构造时防御性拷贝，C5）。如 "饥荒" / "Don't Starve Together"。</summary>
-    public IReadOnlyList<string> Aliases { get; init; } = Array.Empty<string>();
+    private readonly IReadOnlyList<string> _aliases = Array.AsReadOnly(Array.Empty<string>());
+    public IReadOnlyList<string> Aliases
+    {
+        get => _aliases;
+        init => _aliases = Array.AsReadOnly((value ?? Array.Empty<string>()).ToArray());
+    }
 
     /// <summary>专用服务器 AppId 回退（可空）。</summary>
     public AppId? DsAppIdFallback { get; init; }
@@ -23,7 +28,7 @@ public sealed record GameInfo
     {
         Id = id;
         Name = name;
-        Aliases = (aliases ?? Enumerable.Empty<string>()).ToArray();
+        _aliases = Array.AsReadOnly((aliases ?? Enumerable.Empty<string>()).ToArray());
         DsAppIdFallback = dsAppIdFallback;
     }
 

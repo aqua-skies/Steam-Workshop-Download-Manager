@@ -23,10 +23,13 @@ public sealed class StoreSearchClientTests
     }
     """;
 
-    [Fact]
-    public async Task Search_Maps_AppId_And_Name()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Search_Maps_AppId_And_Name(bool numericId)
     {
-        using var stub = new SteamWebApiClientTests.ScriptedStub((req, idx) => (HttpStatusCode.OK, StoreSearchJson));
+        var payload = numericId ? StoreSearchJson.Replace("\"id\": \"322330\"", "\"id\": 322330") : StoreSearchJson;
+        using var stub = new SteamWebApiClientTests.ScriptedStub((req, idx) => (HttpStatusCode.OK, payload));
         var client = new StoreSearchClient(
             new SteamHttpClientFactory(new SteamOptions { Proxy = ProxyMode.Direct }),
             endpointOverride: _ => stub.Url);
@@ -37,6 +40,43 @@ public sealed class StoreSearchClientTests
         Assert.Single(result.Value!);
         Assert.Equal(new AppId(322330), result.Value![0].Id);
         Assert.Equal("Don't Starve Together", result.Value![0].Name);
+    }
+
+    [Theory]
+    [InlineData("true")]
+    [InlineData("322330.5")]
+    [InlineData("2147483648")]
+    [InlineData("\"not-an-app-id\"")]
+    public async Task Search_Invalid_AppId_Returns_Deserialization(string idJson)
+    {
+        var payload = "{\"items\":[{\"id\":" + idJson + ",\"name\":\"test\"}]}";
+        using var stub = new SteamWebApiClientTests.ScriptedStub((req, idx) => (HttpStatusCode.OK, payload));
+        var client = new StoreSearchClient(
+            new SteamHttpClientFactory(new SteamOptions { Proxy = ProxyMode.Direct }),
+            endpointOverride: _ => stub.Url);
+
+        var result = await client.SearchGamesAsync("test");
+
+        Assert.False(result.IsOk);
+        Assert.Equal(SteamError.Deserialization, result.Error);
+    }
+
+    [Fact]
+    public async Task Search_Missing_Null_Or_Nonpositive_AppId_Is_Not_Returned()
+    {
+        const string payload = """
+        {"items":[{"name":"missing"},{"id":"","name":"empty"},{"id":null,"name":"null"},{"id":0,"name":"zero"},
+                  {"id":-1,"name":"negative"},{"id":322330,"name":"valid"}]}
+        """;
+        using var stub = new SteamWebApiClientTests.ScriptedStub((req, idx) => (HttpStatusCode.OK, payload));
+        var client = new StoreSearchClient(
+            new SteamHttpClientFactory(new SteamOptions { Proxy = ProxyMode.Direct }),
+            endpointOverride: _ => stub.Url);
+
+        var result = await client.SearchGamesAsync("test");
+
+        Assert.True(result.IsOk);
+        Assert.Equal(new AppId(322330), Assert.Single(result.Value!).Id);
     }
 
     [Fact]

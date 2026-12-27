@@ -30,4 +30,6 @@ public sealed record DownloadTaskId
     public static DownloadTaskId New() => new(Guid.NewGuid());
 
     public override string ToString() => Value.ToString("D", System.Globalization.CultureInfo.InvariantCulture);
+
+    public static explicit operator Guid(DownloadTaskId id) => id.Value;
 }

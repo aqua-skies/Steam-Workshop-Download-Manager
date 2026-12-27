@@ -1,0 +1,189 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:controls="clr-namespace:Swdm2.App.Ui.Controls">
+    <!-- Explicit opt-in: existing layouts and complex system controls keep their own templates. -->
+    <Style x:Key="swdm-ButtonStyle" TargetType="Button">
+        <Setter Property="MinHeight" Value="{DynamicResource swdm-ControlHeight}"/>
+        <Setter Property="controls:GlassInteraction.Enable" Value="True"/>
+        <Setter Property="Padding" Value="12,6"/>
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="Background" Value="{DynamicResource swdm-SurfaceRaisedBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource swdm-TextPrimaryBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource swdm-StrokeInputBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="FocusVisualStyle" Value="{DynamicResource swdm-FocusVisualStyle}"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+            <!-- The transparent frame owns the stable hit rectangle. Only inner decoration moves. -->
+            <Grid x:Name="HitFrame" Background="Transparent">
+                <Border x:Name="ShadowLayer" Background="{TemplateBinding Background}" IsHitTestVisible="False"
+                        CornerRadius="{DynamicResource swdm-ButtonCornerRadius}">
+                    <Border.Effect><DropShadowEffect Color="{DynamicResource swdm-GlassShadowColor}"
+                        BlurRadius="{DynamicResource swdm-ShadowBlurRadius}"
+                        ShadowDepth="{DynamicResource swdm-ShadowDepth}"
+                        Opacity="{DynamicResource swdm-ShadowOpacityIdle}"/></Border.Effect>
+                </Border>
+                <Border x:Name="Chrome" Background="{TemplateBinding Background}" IsHitTestVisible="False"
+                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="{DynamicResource swdm-ButtonCornerRadius}">
+                <Grid>
+                <Border x:Name="ReducedFeedbackFill" Opacity="0" IsHitTestVisible="False"
+                        CornerRadius="{DynamicResource swdm-ButtonCornerRadius}"/>
+                <Border Background="{DynamicResource swdm-GlassHighlightBrush}" IsHitTestVisible="False"
+                        CornerRadius="{DynamicResource swdm-ButtonCornerRadius}"/>
+                <ContentPresenter x:Name="Label" TextElement.Foreground="{TemplateBinding Foreground}" Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                  RecognizesAccessKey="True" SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}">
+                    <ContentPresenter.Resources>
+                        <!-- Generated string glyphs otherwise inherit the Button's local foreground,
+                             bypassing the disabled foreground on this presenter. -->
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Foreground" Value="{Binding Path=(TextElement.Foreground), RelativeSource={RelativeSource AncestorType=ContentPresenter}}"/>
+                        </Style>
+                        <Style TargetType="AccessText">
+                            <Setter Property="Foreground" Value="{Binding Path=(TextElement.Foreground), RelativeSource={RelativeSource AncestorType=ContentPresenter}}"/>
+                        </Style>
+                    </ContentPresenter.Resources>
+                </ContentPresenter>
+                <!-- Paint the same pixel band as Chrome, including on the current navigation item. -->
+                <Border x:Name="HoverEdge" Opacity="0" IsHitTestVisible="False" BorderThickness="1" Margin="-1"
+                        BorderBrush="{DynamicResource swdm-StrokeHoverBrush}"
+                        CornerRadius="{DynamicResource swdm-ButtonCornerRadius}"/>
+                </Grid>
+                </Border>
+            </Grid>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsKeyboardFocused" Value="True">
+                    <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource swdm-StrokeFocusBrush}"/>
+                    <Setter TargetName="HoverEdge" Property="BorderBrush" Value="{DynamicResource swdm-StrokeFocusBrush}"/>
+                </Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource swdm-SurfaceCardBrush}"/>
+                    <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource swdm-StrokeHairlineBrush}"/>
+                    <Setter TargetName="Label" Property="TextElement.Foreground" Value="{DynamicResource swdm-TextSecondaryBrush}"/>
+                    <Setter TargetName="ShadowLayer" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="HoverEdge" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="ReducedFeedbackFill" Property="Visibility" Value="Collapsed"/>
+                </Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="swdm-InputStyle" TargetType="TextBox">
+        <Setter Property="MinHeight" Value="{DynamicResource swdm-ControlHeight}"/>
+        <Setter Property="Padding" Value="10,6"/>
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="Background" Value="{DynamicResource swdm-SurfaceInputBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource swdm-TextPrimaryBrush}"/>
+        <Setter Property="CaretBrush" Value="{DynamicResource swdm-TextPrimaryBrush}"/>
+        <Setter Property="SelectionBrush" Value="{DynamicResource swdm-SurfaceSelectedBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource swdm-StrokeInputBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="FocusVisualStyle" Value="{DynamicResource swdm-FocusVisualStyle}"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
+            <Border x:Name="Chrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{DynamicResource swdm-InputCornerRadius}">
+                <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"/>
+            </Border>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource swdm-StrokeHoverBrush}"/></Trigger>
+                <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource swdm-StrokeFocusBrush}"/></Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Foreground" Value="{DynamicResource swdm-TextSecondaryBrush}"/>
+                    <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource swdm-SurfaceCardBrush}"/>
+                </Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="swdm-ComboStyle" TargetType="ComboBox">
+        <Setter Property="MinHeight" Value="{DynamicResource swdm-ControlHeight}"/><Setter Property="FontSize" Value="13"/>
+        <Setter Property="Padding" Value="10,5"/>
+        <Setter Property="Background" Value="{DynamicResource swdm-SurfaceInputBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource swdm-TextPrimaryBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource swdm-StrokeInputBrush}"/>
+        <Setter Property="FocusVisualStyle" Value="{DynamicResource swdm-FocusVisualStyle}"/>
+        <Setter Property="ItemContainerStyle"><Setter.Value><Style TargetType="ComboBoxItem">
+            <Setter Property="Padding" Value="8,6"/>
+            <Setter Property="Foreground" Value="{DynamicResource swdm-TextPrimaryBrush}"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBoxItem">
+                <Border x:Name="Item" Padding="{TemplateBinding Padding}" CornerRadius="4" Background="Transparent"><ContentPresenter/></Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Item" Property="Background" Value="{DynamicResource swdm-SurfaceSelectedBrush}"/></Trigger>
+                    <Trigger Property="IsSelected" Value="True"><Setter TargetName="Item" Property="Background" Value="{DynamicResource swdm-SurfaceSelectedBrush}"/></Trigger>
+                    <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="{DynamicResource swdm-TextSecondaryBrush}"/></Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate></Setter.Value></Setter>
+        </Style></Setter.Value></Setter>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">
+            <Grid>
+                <ToggleButton Focusable="False" IsTabStop="False"
+                              IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                    <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Chrome" CornerRadius="{DynamicResource swdm-InputCornerRadius}" BorderThickness="1"
+                                Background="{Binding Background, RelativeSource={RelativeSource AncestorType=ComboBox}}"
+                                BorderBrush="{Binding BorderBrush, RelativeSource={RelativeSource AncestorType=ComboBox}}"/>
+                    </ControlTemplate></ToggleButton.Template>
+                </ToggleButton>
+                <ContentPresenter IsHitTestVisible="False" Margin="10,4,28,4" VerticalAlignment="Center"
+                                  Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                  ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
+                                  ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"/>
+                <TextBlock IsHitTestVisible="False" Text="⌄" Margin="0,0,10,0" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" Focusable="False"
+                       IsOpen="{TemplateBinding IsDropDownOpen}" PopupAnimation="None">
+                    <Border Background="{DynamicResource swdm-SurfaceCardBrush}" BorderBrush="{DynamicResource swdm-StrokeInputBrush}"
+                            BorderThickness="1" CornerRadius="{DynamicResource swdm-InputCornerRadius}" Padding="4" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
+                        <ScrollViewer MaxHeight="240" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" CanContentScroll="True">
+                            <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                        </ScrollViewer>
+                    </Border>
+                </Popup>
+            </Grid>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource swdm-StrokeFocusBrush}"/></Trigger>
+                <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="{DynamicResource swdm-TextSecondaryBrush}"/><Setter Property="Background" Value="{DynamicResource swdm-SurfaceCardBrush}"/></Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="swdm-PrimaryButtonStyle" TargetType="Button" BasedOn="{StaticResource swdm-ButtonStyle}">
+        <Setter Property="Background" Value="{DynamicResource swdm-Accent500Brush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource swdm-TextOnAccentBrush}"/>
+    </Style>
+    <Style x:Key="swdm-NavigationButtonStyle" TargetType="Button" BasedOn="{StaticResource swdm-ButtonStyle}">
+        <Setter Property="Height" Value="{DynamicResource swdm-ControlHeight}"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Style.Triggers><Trigger Property="Tag" Value="Current"><Setter Property="Background" Value="{DynamicResource swdm-SurfaceSelectedBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource swdm-StrokeFocusBrush}"/></Trigger></Style.Triggers>
+    </Style>
+    <Style x:Key="swdm-SectionStyle" TargetType="RadioButton">
+        <Setter Property="controls:GlassInteraction.Enable" Value="True"/>
+        <Setter Property="MinWidth" Value="72"/>
+        <Setter Property="Height" Value="{DynamicResource swdm-ControlHeight}"/>
+        <Setter Property="Padding" Value="12,6"/>
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="Foreground" Value="{DynamicResource swdm-TextPrimaryBrush}"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="FocusVisualStyle" Value="{DynamicResource swdm-FocusVisualStyle}"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
+            <Grid Background="Transparent">
+            <Border x:Name="Chrome" Background="{TemplateBinding Background}" IsHitTestVisible="False" BorderThickness="1" BorderBrush="Transparent" CornerRadius="{DynamicResource swdm-ButtonCornerRadius}">
+                <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}"/>
+            </Border>
+            </Grid>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chrome" Property="Background" Value="{DynamicResource swdm-SurfaceCardHoverBrush}"/></Trigger>
+                <Trigger Property="IsChecked" Value="True"><Setter TargetName="Chrome" Property="Background" Value="{DynamicResource swdm-Accent500Brush}"/><Setter Property="Foreground" Value="{DynamicResource swdm-TextOnAccentBrush}"/></Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource swdm-StrokeFocusBrush}"/></Trigger>
+                <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="{DynamicResource swdm-TextSecondaryBrush}"/></Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <!-- These material styles keep content sharp; decorative shadow is a separate sibling. -->
+    <Style x:Key="swdm-GlassCardStyle" TargetType="Border">
+        <Setter Property="CornerRadius" Value="{DynamicResource swdm-CardCornerRadius}"/>
+        <Setter Property="Padding" Value="{DynamicResource swdm-CardPadding}"/>
+        <Setter Property="Background" Value="{DynamicResource swdm-GlassPanelBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource swdm-GlassEdgeBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+    <Style x:Key="swdm-ReadingPanelStyle" TargetType="Border" BasedOn="{StaticResource swdm-GlassCardStyle}">
+        <Setter Property="Background" Value="{DynamicResource swdm-GlassReadingBrush}"/>
+    </Style>
+</ResourceDictionary>

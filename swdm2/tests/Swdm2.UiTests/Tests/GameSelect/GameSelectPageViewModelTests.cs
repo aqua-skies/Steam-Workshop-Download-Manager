@@ -23,6 +23,25 @@ namespace Swdm2.UiTests.Tests.GameSelect;
 /// </summary>
 public sealed class GameSelectPageViewModelTests
 {
+    [WpfFact]
+    public void Persistence_Failure_Allows_Same_Game_Confirmation_To_Retry()
+    {
+        GameSelectPageViewModel? vm = null;
+        var confirmations = 0;
+        vm = new GameSelectPageViewModel(navigateToGameHub: _ =>
+        {
+            confirmations++;
+            if (confirmations == 1) vm!.ReportBindingFailure("默认游戏保存失败，请重试。");
+        });
+        var game = new GameInfo(new AppId(4000), "Garry's Mod");
+        vm.ConfirmSelection(game);
+        Assert.Contains("保存失败", vm.StatusHint);
+        vm.ConfirmSelection(game);
+        Assert.Equal(2, confirmations);
+        vm.ConfirmSelection(game);
+        Assert.Equal(2, confirmations);
+    }
+
     public GameSelectPageViewModelTests()
     {
         if (Application.Current is null)
@@ -116,7 +135,7 @@ public sealed class GameSelectPageViewModelTests
     public void Enter_While_Candidates_Pending_Is_Honored_Not_Dropped()
     {
         var confirmed = new List<GameInfo>();
-        var vm = new GameSelectPageViewModel(navigateToDetail: confirmed.Add);
+        var vm = new GameSelectPageViewModel(navigateToGameHub: confirmed.Add);
 
         // ④回车去重：候选未到达时 Enter→挂起（词不被静默丢弃，1.x 学费）
         vm.HandleEnterKey();
@@ -135,7 +154,7 @@ public sealed class GameSelectPageViewModelTests
     public void Confirm_Idempotent_For_Same_Game()
     {
         var confirmed = new List<GameInfo>();
-        var vm = new GameSelectPageViewModel(navigateToDetail: confirmed.Add);
+        var vm = new GameSelectPageViewModel(navigateToGameHub: confirmed.Add);
 
         vm.SearchTerm = "饥荒";
         vm.RaiseDebounceForTest();
@@ -180,6 +199,43 @@ public sealed class GameSelectPageViewModelTests
         Assert.Empty(vm.Suggestions);
         Assert.Contains("无", vm.StatusHint);
         Assert.Contains("中英别名均未命中", vm.StatusHint);
+    }
+
+    [WpfFact]
+    public async Task Local_Candidates_Remain_Visible_And_Confirmable_While_Online_Search_Is_Pending()
+    {
+        var online = new PendingStoreSearchClient();
+        var confirmed = new List<GameInfo>();
+        var vm = new GameSelectPageViewModel(online, confirmed.Add) { SearchTerm = "gmod" };
+        await online.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(vm.IsSearching);
+        Assert.Contains(vm.Suggestions, game => game.Id.Value == 4000);
+        Assert.Contains("候选", vm.StatusHint);
+        Assert.Contains("在线", vm.StatusHint);
+        Assert.True(vm.ConfirmCommand.CanExecute(null));
+        vm.HandleEnterKey();
+        Assert.Equal(4000, Assert.Single(confirmed).Id.Value);
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(vm.IsSearching) && !vm.IsSearching) finished.TrySetResult();
+        };
+        online.Pending.SetResult(Result<IReadOnlyList<GameInfo>, SteamError>.Fail(SteamError.Network));
+        await finished.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Single(confirmed);
+        Assert.False(vm.IsSearching);
+    }
+
+    private sealed class PendingStoreSearchClient : IStoreSearchClient
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<Result<IReadOnlyList<GameInfo>, SteamError>> Pending { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<Result<IReadOnlyList<GameInfo>, SteamError>> SearchGamesAsync(string term, CancellationToken ct = default)
+        {
+            Entered.TrySetResult();
+            return Pending.Task;
+        }
     }
 
     /// <summary>模拟 storesearch 永远失败的容器（网络熔断断言载体）。</summary>

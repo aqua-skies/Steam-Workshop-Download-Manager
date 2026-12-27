@@ -23,6 +23,9 @@ public sealed record ModLibraryEntry
 
     /// <summary>磁盘占用字节数。</summary>
     public ulong? FileSize { get; init; }
+    public InstalledModBaseline? Baseline { get; init; }
+    /// <summary>Local metadata fingerprint for scan deduplication, not remote content identity.</summary>
+    public string? ScanFingerprint { get; init; }
 
     /// <summary>是否有可用更新（D6.2 更新检查判定后写入）。</summary>
     public bool HasUpdate { get; init; }

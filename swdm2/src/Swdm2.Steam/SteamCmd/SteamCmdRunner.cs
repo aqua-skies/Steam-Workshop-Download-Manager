@@ -13,9 +13,9 @@ namespace Swdm2.Steam.SteamCmd;
 ///   +workshop_download_item app item [+validate] +quit（批拼=commands 列表顺序拼接）；
 /// - 输出逐行解析（1.x 七正则全移植）；
 /// - 成功三元判定：_SUCCESS_RE 匹配 **且** Sweep 产物目录递归非空 **且** 退出码 ∈ {0,7}；
-/// - 失败清空目录：content+downloads 下该 item 目录（1.x 重下幂等同语义，防半成品）；
+/// - 失败/取消保留 native staging 和 manifest，供下次续传；
 /// - stdin 关闭（1.x 在 finally 写 quit 的替代=Close，同 D3.3 probe 实证可行）；
-/// - 三段式收割看门狗：①输出停滞（activity 超时）或 ②磁盘停滞（watched dirs 无新增）→ 终止；
+/// - 看门狗：有效输出进展与当前物品文件变化均停滞超时→终止；
 ///   ③取消（CancellationToken）→ Kill(entireProcessTree) 全树无僵尸；
 /// - 输出脱敏：IRedactionPolicy（Core D1.5）在回调/解析前应用——解析正则只匹配固定串，
 ///   替换用户名/密码不影响解析（1.x _redact_secrets 同语义）。
@@ -38,8 +38,11 @@ public sealed class SteamCmdRunner : ISteamCmdRunner
         ["b"] = 1, ["kb"] = 1024, ["mb"] = 1024L * 1024, ["gb"] = 1024L * 1024 * 1024,
     };
 
-    /// <summary>⚠️[参数待重标定] 1.x 经验值：输出静默 60s 且磁盘无增长判定卡死。</summary>
-    public static readonly TimeSpan DefaultStallTimeout = TimeSpan.FromSeconds(60);
+    /// <summary>
+    /// ⚠️[参数待实测] 无有效输出进展且当前物品文件不变的宽限起点为 120s。
+    /// 依据 Nov2 GUI 约 46s 的 CDN 换服与 CLI 51.7s 的外部进度静默；尚非标定终值。
+    /// </summary>
+    public static readonly TimeSpan DefaultStallTimeout = TimeSpan.FromSeconds(120);
 
     /// <summary>⚠️[参数待重标定] 1.x 经验值：最小期望速率 200KB/s（原子落盘大文件放宽用）。</summary>
     public const double DefaultMinBytesPerSec = 200_000.0;
@@ -55,6 +58,15 @@ public sealed class SteamCmdRunner : ISteamCmdRunner
 
     private static readonly int[] AcceptExitCodes = { 0, 7 };   // D3.3 实证锚：7=自更新重拉
 
+    internal Action<string>? WatchdogDiagnostic { get; set; }
+
+    private void DiagnoseWatchdog(bool dlSeen, SteamCmdNativeProgressProbe native, TimeSpan age, string decision)
+    {
+        try { WatchdogDiagnostic?.Invoke(FormattableString.Invariant(
+            $"stage=watchdog;dlSeen={dlSeen};nativeNewLines={native.NewLines};recognition={native.Recognition};lastActivityAgeMs={age.TotalMilliseconds:F0};decision={decision}")); }
+        catch { /* Diagnostic observers cannot change download behavior. */ }
+    }
+
     private readonly IRedactionPolicy? _redaction;
     private readonly TimeSpan _stallTimeout;
     private readonly double _minBytesPerSec;
@@ -65,7 +77,7 @@ public sealed class SteamCmdRunner : ISteamCmdRunner
 
     /// <summary>进程启动 seam（默认 Process.Start；测试注入 cmd /c 批处理伪造进程）。</summary>
     private static Process DefaultStart(ProcessStartInfo psi)
-        => Process.Start(psi) ?? throw new InvalidOperationException("Process.Start 未返回进程");
+        => Process.Start(psi) ?? throw new InvalidOperationException("Process.Start did not return a process.");
 
     public SteamCmdRunner(IRedactionPolicy? redaction = null, TimeSpan? stallTimeout = null,
         double? minBytesPerSec = null, TimeSpan? waitTimeout = null)
@@ -127,6 +139,11 @@ public sealed class SteamCmdRunner : ISteamCmdRunner
         try
         {
 
+        // Capture existing checkpoints before starting SteamCMD, not as newly downloaded bytes.
+        var diskProgress = new SteamCmdFileProgressProbe(contentDir, dlTmpDir);
+        var nativeProgress = new SteamCmdNativeProgressProbe(
+            Path.Combine(Path.GetDirectoryName(Path.GetFullPath(request.ExePath))!, "logs", "content_log.txt"),
+            request.App.Value, request.ItemId.Value);
         Process p;
         try { p = _start(psi); }   // seam：测试注入伪造进程（cmd /c 批处理等）
         catch (Exception) { return Result<SteamCmdRunResult, SteamError>.Fail(SteamError.Network); }
@@ -145,9 +162,11 @@ public sealed class SteamCmdRunner : ISteamCmdRunner
 
         p.StandardInput.Close();   // stdin 关闭（1.x 纪律：steamcmd 不等控制台输入；+quit 兜底）
 
-        // 三段式收割看门狗（输出停滞+磁盘停滞；取消走外部 ct 杀全树）
-        var wd = WatchdogAsync(p, state, contentDir, dlTmpDir, request.TotalHintBytes, progress, cleanup.Token);
+        // 仅有效输出进展或当前物品文件变化刷新；取消走外部 ct 杀全树。
+        var wd = WatchdogAsync(p, state, diskProgress, nativeProgress, request.TotalHintBytes, progress, cleanup.Token);
         var reader = ReadLinesAsync(p, state, request, progress, contentDir, cleanup.Token);
+        var stderr = DrainErrorAsync(p.StandardError, cleanup.Token);
+        var outputComplete = false;
 
         try
         {
@@ -156,11 +175,22 @@ public sealed class SteamCmdRunner : ISteamCmdRunner
         catch (OperationCanceledException) { /* 外部取消=已杀全树 */ }
         finally
         {
-            // 先把 stdout 排空（行解析对成功判定是前置条件）再停看门狗
-            try { await reader.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); } catch { }
+            // Both pipes must drain concurrently; inherited pipe handles get only a bounded grace period.
+            try
+            {
+                await Task.WhenAll(reader, stderr).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                outputComplete = true;
+            }
+            catch { }
             cleanup.Cancel();   // 停看门狗（内部 token，不标 Cancelled）
             try { await wd.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); } catch { }
-            if (!p.HasExited) { try { p.Kill(entireProcessTree: true); } catch { } }
+            if (!p.HasExited)
+            {
+                try { p.Kill(entireProcessTree: true); } catch { }
+                try { await p.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); } catch { }
+            }
+            // Observe cancellation/faults without retaining a reader after its Process is disposed.
+            try { await Task.WhenAll(reader, stderr).WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); } catch { }
         }
 
         var elapsed = sw.Elapsed.TotalSeconds;
@@ -187,10 +217,10 @@ public sealed class SteamCmdRunner : ISteamCmdRunner
         // 成功路径：Sweep 完成点估算（M2）
         var estimated = PathSize(new[] { contentDir, dlTmpDir });
         var sweepOk = estimated > 0 && Directory.EnumerateFiles(contentDir, "*", SearchOption.AllDirectories).Any();
-        if (!AcceptExitCodes.Contains(p.ExitCode) || !sweepOk)
+        if (!outputComplete || !p.HasExited || !AcceptExitCodes.Contains(p.ExitCode) || !sweepOk)
         {
             // 正则报成功但产物空或退出码非法=假成功（1.x 学费：0 字节假成功被拒绝）
-            ClearDir(contentDir); ClearDir(dlTmpDir);
+            // Preserve native staging and manifests so a retry can resume; never publish this failed result.
             return Result<SteamCmdRunResult, SteamError>.Fail(SteamError.VersionCheck);
         }
 
@@ -237,29 +267,40 @@ public sealed class SteamCmdRunner : ISteamCmdRunner
             var line = raw;
             if (string.IsNullOrWhiteSpace(line)) continue;
             line = Redact(line);
-            state.Touch();
             state.Observer.OnLine(line);
+            var failure = FailRe.Match(line);
 
-            if (LoginOkRe.IsMatch(line)) state.LoginOk = true;
+            if (!failure.Success && !state.LoginOk && LoginOkRe.IsMatch(line))
+            {
+                state.LoginOk = true;
+                state.Touch();
+            }
             var m = LoginFailRe.Match(line);
             if (m.Success && state.Err is null) state.Err = m.Groups[1].Value.Trim();
 
             m = DlRe.Match(line);
-            if (m.Success)
+            if (!failure.Success && m.Success && IsRequestedItem(m.Groups[1].Value, request))
             {
+                if (!state.DlSeen) state.Touch();
                 state.DlSeen = true;
-                progress?.Report(new SteamCmdProgress(1, 0, $"正在下载物品 {m.Groups[1].Value}…"));
+                state.Success = false;
+                var current = state.ReportedProgress;
+                progress?.Report(new SteamCmdProgress(current.Percent, current.Bytes, $"正在下载物品 {m.Groups[1].Value}…")
+                    { BytesReceivedKnown = current.BytesReceivedKnown });
             }
 
             // 实时进度（百分比/Update State；1.x 同源防御性解析）
-            if (state.DlSeen && !state.Success)
+            if (!failure.Success && state.DlSeen && !state.Success)
             {
                 m = PercentRe.Match(line);
                 if (m.Success)
                 {
                     var pct = Math.Clamp(int.Parse(m.Groups[1].Value), 0, 99);
-                    var done = request.TotalHintBytes > 0 ? (long)(pct / 100.0 * request.TotalHintBytes) : 0;
-                    progress?.Report(new SteamCmdProgress(pct, done, $"下载中 {pct}%"));
+                    // A reported percentage does not establish a transferred byte count.
+                    state.ObserveProgress(pct, -1);
+                    var current = state.ReportedProgress;
+                    progress?.Report(new SteamCmdProgress(current.Percent, current.Bytes, $"下载中 {current.Percent}%")
+                        { BytesReceivedKnown = current.BytesReceivedKnown });
                 }
                 else
                 {
@@ -269,33 +310,50 @@ public sealed class SteamCmdRunner : ISteamCmdRunner
                         var pct = Math.Clamp((int)double.Parse(m.Groups[1].Value), 0, 99);
                         var unit = m.Groups[4].Value.ToLowerInvariant();
                         var mult = UnitBytes.TryGetValue(unit, out var mu) ? mu : 1;
-                        progress?.Report(new SteamCmdProgress(pct, (long)(double.Parse(m.Groups[2].Value) * mult), $"下载中 {pct}%"));
+                        var done = (long)(double.Parse(m.Groups[2].Value) * mult);
+                        state.ObserveProgress(pct, done);
+                        var current = state.ReportedProgress;
+                        progress?.Report(new SteamCmdProgress(current.Percent, current.Bytes, $"下载中 {current.Percent}%")
+                            { BytesReceivedKnown = current.BytesReceivedKnown });
                     }
                 }
             }
 
             m = SuccessRe.Match(line);
-            if (m.Success)
+            if (m.Success && state.DlSeen && IsRequestedItem(m.Groups[1].Value, request))
             {
                 state.SuccessPath = m.Groups[2].Value;
                 state.BytesDone = long.Parse(m.Groups[3].Value);
                 state.Success = true;
             }
 
-            m = FailRe.Match(line);
-            if (m.Success && state.Err is null) state.Err = m.Groups[1].Value.Trim();
+            if (failure.Success)
+            {
+                state.Success = false;
+                state.Err ??= failure.Groups[1].Value.Trim();
+            }
         }
     }
 
+    private static bool IsRequestedItem(string value, SteamCmdRunRequest request)
+        => ulong.TryParse(value, out var item) && item == request.ItemId.Value;
+
+    private static async Task DrainErrorAsync(StreamReader reader, CancellationToken ct)
+    {
+        // Discard diagnostics rather than retaining unbounded lines or exposing credentials.
+        var buffer = new char[4096];
+        while (await reader.ReadAsync(buffer.AsMemory(), ct).ConfigureAwait(false) != 0) { }
+    }
+
     // ------------------------------------------------------------------ 三段式看门狗
-    private async Task WatchdogAsync(Process p, RunState state, string contentDir, string dlTmpDir,
+    private async Task WatchdogAsync(Process p, RunState state, SteamCmdFileProgressProbe diskProgress,
+        SteamCmdNativeProgressProbe nativeProgress,
         long totalHint, IProgress<SteamCmdProgress>? progress, CancellationToken ct)
     {
         var maxSilence = _stallTimeout;
         if (totalHint > 0)
             maxSilence = TimeSpan.FromSeconds(Math.Max(maxSilence.TotalSeconds, totalHint / _minBytesPerSec));
 
-        var lastSize = PathSize(new[] { contentDir, dlTmpDir });
         try
         {
             while (!ct.IsCancellationRequested)
@@ -303,27 +361,28 @@ public sealed class SteamCmdRunner : ISteamCmdRunner
                 await Task.Delay(WatchdogInterval, ct).ConfigureAwait(false);
                 if (state.Success || p.HasExited) return;
 
-                var size = PathSize(new[] { contentDir, dlTmpDir });
-                if (size > lastSize)
+                var (_, hasActivity) = diskProgress.Sample();
+                hasActivity |= nativeProgress.Sample(state.DlSeen, ct);
+                if (ct.IsCancellationRequested) return;
+                if (nativeProgress.NewLines > 0)
+                    DiagnoseWatchdog(state.DlSeen, nativeProgress, DateTime.UtcNow - state.LastActivityUtc,
+                        hasActivity ? "activity" : "no-activity");
+                if (hasActivity)
                 {
-                    lastSize = size;
                     state.Touch();
                     if (!state.Success)
                     {
-                        if (totalHint > 0)
-                        {
-                            var pct = (int)Math.Clamp((double)size / totalHint * 100, 0, 99);
-                            progress?.Report(new SteamCmdProgress(pct, size, $"下载中 {pct}%（已落盘）"));
-                        }
-                        else
-                        {
-                            progress?.Report(new SteamCmdProgress(-1, size, $"已下载 {size / 1048576.0:F1} MB"));
-                        }
+                        // Preallocation and in-place writes establish liveness, not bytes received.
+                        var current = state.ReportedProgress;
+                        progress?.Report(new SteamCmdProgress(current.Percent, current.Bytes,
+                            "文件正在写入，SteamCMD未提供可确认的传输进度")
+                            { BytesReceivedKnown = current.BytesReceivedKnown });
                     }
                 }
 
                 if (DateTime.UtcNow - state.LastActivityUtc > maxSilence)
                 {
+                    DiagnoseWatchdog(state.DlSeen, nativeProgress, DateTime.UtcNow - state.LastActivityUtc, "stall-kill");
                     state.StallKilled = true;
                     state.StallReason = $"下载停滞超时（{(DateTime.UtcNow - state.LastActivityUtc).TotalSeconds:F0}s 无进展）";
                     try { p.Kill(entireProcessTree: true); } catch { }
@@ -339,16 +398,16 @@ public sealed class SteamCmdRunner : ISteamCmdRunner
     {
         if (_redaction is null) return line;
         try { return _redaction.Redact(line); }
-        catch { return line; }
+        catch { return "[output suppressed: redaction failed]"; }
     }
 
     private static Result<SteamCmdRunResult, SteamError> Finalize(SteamCmdRunRequest request,
         string contentDir, string dlTmpDir, SteamCmdOutcome outcome, string? message,
         RunState state, double elapsed, IProgress<SteamCmdProgress>? progress)
     {
-        // 失败/取消/停滞：清空该 item 内容目录（半成品不残留；1.x 重下幂等同义）
-        ClearDir(contentDir);
-        ClearDir(dlTmpDir);
+        // InstallDir is a persistent, isolated native staging root owned by the provider.
+        // Failed/cancelled/stalled attempts retain content, downloads and Steam manifests for retry.
+        // Only a validated Success may be published into the visible Mod library.
         return Result<SteamCmdRunResult, SteamError>.Ok(
             new SteamCmdRunResult(outcome, string.Empty, 0, 0, message ?? string.Empty, elapsed));
     }
@@ -372,12 +431,6 @@ public sealed class SteamCmdRunner : ISteamCmdRunner
         return total;
     }
 
-    private static void ClearDir(string dir)
-    {
-        try { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); }
-        catch (IOException) { /* 尽力：文件占用时残留由重下幂等清 */ }
-    }
-
     /// <summary>可变运行状态（单次 DownloadAsync 生命周期内；线程安全需求=输出线程与看门狗并发 touch）。</summary>
     internal sealed class RunState
     {
@@ -386,15 +439,33 @@ public sealed class SteamCmdRunner : ISteamCmdRunner
         public long BytesDone;
         private DateTime _lastActivityUtc = DateTime.UtcNow;
         private readonly object _actLock = new();
+        private int _highestPercent = -1;
+        private long _highestBytes = -1;
 
         public DateTime LastActivityUtc
         {
             get { lock (_actLock) return _lastActivityUtc; }
         }
 
+        public (int Percent, long Bytes, bool BytesReceivedKnown) ReportedProgress
+        {
+            get { lock (_actLock) return (_highestPercent, Math.Max(0, _highestBytes), _highestBytes >= 0); }
+        }
+
         public void Touch()
         {
             lock (_actLock) _lastActivityUtc = DateTime.UtcNow;
+        }
+
+        public void ObserveProgress(int percent, long bytes)
+        {
+            lock (_actLock)
+            {
+                if (percent <= _highestPercent && bytes <= _highestBytes) return;
+                _highestPercent = Math.Max(_highestPercent, percent);
+                _highestBytes = Math.Max(_highestBytes, bytes);
+                _lastActivityUtc = DateTime.UtcNow;
+            }
         }
 
         public ISteamCmdLineObserver Observer { get; set; } = new NullObserver();

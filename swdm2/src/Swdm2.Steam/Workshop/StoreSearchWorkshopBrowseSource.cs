@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -144,15 +144,16 @@ public sealed class StoreSearchWorkshopBrowseSource : IWorkshopBrowseSource
                     .ConfigureAwait(false);
                 var items = payload?.Items ?? new List<StoreSearchBrowseItem>();
                 var entries = items
-                    .Where(i => !string.IsNullOrEmpty(i.Id) && !string.IsNullOrEmpty(i.Name))
+                    .Where(i => i.Id is > 0 && !string.IsNullOrEmpty(i.Name))
                     .Select(i => new WorkshopBrowseEntry(
-                        Id: i.Id!,
+                        Id: i.Id!.Value.ToString(CultureInfo.InvariantCulture),
                         Title: i.Name!,
                         Author: null,                 // storesearch 载荷缺乏=诚实 null
                         Tags: Array.Empty<string>(),  // 同上
                         Subscribers: null,
                         UpdatedAt: null,
-                        PreviewImageUrl: string.IsNullOrEmpty(i.TinyImage) ? null : i.TinyImage))
+                        PreviewImageUrl: string.IsNullOrEmpty(i.TinyImage) ? null : i.TinyImage)
+                        { PreviewSource = WorkshopPreviewSource.StoreSearchTiny })
                     .ToList();
                 return Result<IReadOnlyList<WorkshopBrowseEntry>, SteamError>
                     .Ok(ApplySortAndPage(entries, query));
@@ -221,7 +222,8 @@ internal sealed class StoreSearchBrowseItem
     [JsonPropertyName("type")]
     public string? Type { get; set; }
     [JsonPropertyName("id")]
-    public string? Id { get; set; }
+    [JsonConverter(typeof(StoreSearchAppIdConverter))]
+    public int? Id { get; set; }
     [JsonPropertyName("name")]
     public string? Name { get; set; }
     [JsonPropertyName("tiny_image")]

@@ -9,6 +9,10 @@ namespace Swdm2.Core.Options;
 /// </summary>
 public sealed class SteamOptions
 {
+    /// <summary>Optional existing steamcmd.exe; empty uses automatic deployment.</summary>
+    public string? SteamCmdPath { get; set; }
+    /// <summary>Steam login name only; no password is stored here.</summary>
+    public string? AccountName { get; set; }
     /// <summary>⚠️[参数待重标定] 代理模式。默认 SystemProxy（1.x 行为：走系统代理配置）。</summary>
     public ProxyMode Proxy { get; set; } = ProxyMode.SystemProxy;
 

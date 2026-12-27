@@ -87,6 +87,150 @@ public sealed class SteamWebApiClientTests
         Assert.Equal("https://example.com/preview.jpg", item.PreviewUrl);
         Assert.Equal("76561198000000000", item.Creator);
         Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1727740800).UtcDateTime, item.LastUpdatedUtc);
+        Assert.Null(item.IsCollection);
+        Assert.False(item.DependenciesKnown);
+        Assert.Empty(item.Dependencies);
+    }
+
+    [Fact]
+    public async Task Anonymous_RemoteStorage_Contract_Uses_Distinct_Post_Endpoints()
+    {
+        var requests = new List<(string Method, string Url, string Body)>();
+        var factory = new RecordingFactory(request =>
+        {
+            var body = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            requests.Add((request.Method.Method, request.RequestUri!.AbsoluteUri, body));
+            var response = request.RequestUri.AbsolutePath.Contains("GetCollectionDetails")
+                ? """{"response":{"collections":[{"children":[{"publishedfileid":"100","sortorder":1,"filetype":1}]}]}}"""
+                : DetailsJson.Replace("3808352517", "999");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(response) };
+        });
+
+        var result = await new SteamWebApiClient(factory).GetCollectionDetailsAsync(new PublishedFileId(999));
+
+        Assert.True(result.IsOk);
+        Assert.Equal(2, requests.Count);
+        Assert.All(requests, request => Assert.Equal("POST", request.Method));
+        Assert.Equal("https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/", requests[0].Url);
+        Assert.Equal("https://api.steampowered.com/ISteamRemoteStorage/GetCollectionDetails/v1/", requests[1].Url);
+        Assert.Contains("itemcount=1", requests[0].Body);
+        Assert.Contains("collectioncount=1", requests[1].Body);
+        Assert.All(requests, request =>
+        {
+            Assert.Contains("publishedfileids%5B0%5D=999", request.Body);
+            Assert.DoesNotContain("key=", request.Body);
+        });
+    }
+
+    [Theory]
+    [InlineData("1048576")]
+    [InlineData("\"1048576\"")]
+    public async Task RemoteStorage_FileSize_Accepts_Number_And_Numeric_String(string sizeJson)
+    {
+        var json = DetailsJson.Replace("\"file_size\": 1048576", "\"file_size\": " + sizeJson);
+        using var stub = new ScriptedStub((req, idx) => (HttpStatusCode.OK, json));
+
+        var result = await MakeClient(stub).GetPublishedFileDetailsAsync(new PublishedFileId(3808352517));
+
+        Assert.True(result.IsOk);
+        Assert.Equal(1048576UL, result.Value!.FileSize);
+    }
+
+    [Theory]
+    [InlineData("[]", 0)]
+    [InlineData("[\"111\",222]", 2)]
+    public async Task Explicit_RequiredItems_Establishes_Dependency_Metadata(string dependenciesJson, int count)
+    {
+        var json = DetailsJson.Replace("\"file_size\":", "\"required_items\": " + dependenciesJson + ", \"file_size\":");
+        using var stub = new ScriptedStub((req, idx) => (HttpStatusCode.OK, json));
+
+        var result = await MakeClient(stub).GetPublishedFileDetailsAsync(new PublishedFileId(3808352517));
+
+        Assert.True(result.IsOk);
+        Assert.True(result.Value!.DependenciesKnown);
+        Assert.Equal(count, result.Value.Dependencies.Count);
+        if (count > 0)
+            Assert.Equal(new[] { new PublishedFileId(111), new PublishedFileId(222) }, result.Value.Dependencies);
+    }
+
+    [Fact]
+    public async Task Collection_Children_Are_Not_Assumed_To_Be_Mod_Dependencies()
+    {
+        var json = DetailsJson.Replace("\"file_size\":", "\"file_type\": 2, \"children\": [{\"publishedfileid\":\"111\"}], \"file_size\":");
+        using var stub = new ScriptedStub((req, idx) => (HttpStatusCode.OK, json));
+
+        var result = await MakeClient(stub).GetPublishedFileDetailsAsync(new PublishedFileId(3808352517));
+
+        Assert.True(result.IsOk);
+        Assert.True(result.Value!.IsCollection);
+        Assert.False(result.Value.DependenciesKnown);
+        Assert.Empty(result.Value.Dependencies);
+    }
+
+    [Theory]
+    [InlineData("[0]")]
+    [InlineData("[\"not-an-id\"]")]
+    public async Task Invalid_RequiredItems_Returns_Deserialization(string dependenciesJson)
+    {
+        var json = DetailsJson.Replace("\"file_size\":", "\"required_items\": " + dependenciesJson + ", \"file_size\":");
+        using var stub = new ScriptedStub((req, idx) => (HttpStatusCode.OK, json));
+
+        var result = await MakeClient(stub).GetPublishedFileDetailsAsync(new PublishedFileId(3808352517));
+
+        Assert.False(result.IsOk);
+        Assert.Equal(SteamError.Deserialization, result.Error);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(2, true)]
+    [InlineData(999, null)]
+    public async Task Metadata_Classification_Does_Not_Assume_Missing_Or_Unknown_Type_Is_A_Mod(int type, bool? expected)
+    {
+        var json = DetailsJson.Replace("\"file_size\":", $"\"file_type\": {type}, \"file_size\":");
+        using var stub = new ScriptedStub((req, idx) => (HttpStatusCode.OK, json));
+        var result = await MakeClient(stub).GetPublishedFileDetailsAsync(new PublishedFileId(3808352517));
+        Assert.True(result.IsOk);
+        Assert.Equal(expected, result.Value!.IsCollection);
+    }
+
+    [Theory]
+    [InlineData("322330")]
+    [InlineData("0")]
+    [InlineData("null")]
+    public async Task Consumer_Game_Takes_Precedence_Over_Creator_Upload_Tool(string creator)
+    {
+        var json = DetailsJson.Replace("\"creator_app_id\": 322330", $"\"creator_app_id\": {creator}, \"consumer_app_id\": 4000");
+        using var stub = new ScriptedStub((req, idx) => (HttpStatusCode.OK, json));
+        var result = await MakeClient(stub).GetPublishedFileDetailsAsync(new PublishedFileId(3808352517));
+        Assert.True(result.IsOk);
+        Assert.Equal(new AppId(4000), result.Value!.AppId);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("null")]
+    public async Task Explicit_Invalid_Consumer_Does_Not_Fall_Back_To_Upload_Tool(string consumer)
+    {
+        var json = DetailsJson.Replace("\"creator_app_id\": 322330", $"\"creator_app_id\": 322330, \"consumer_app_id\": {consumer}");
+        using var stub = new ScriptedStub((req, idx) => (HttpStatusCode.OK, json));
+        var result = await MakeClient(stub).GetPublishedFileDetailsAsync(new PublishedFileId(3808352517));
+        Assert.False(result.IsOk);
+        Assert.Equal(SteamError.Deserialization, result.Error);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("0")]
+    [InlineData("-1")]
+    public async Task Missing_Or_Invalid_AppId_Returns_Deserialization(string appId)
+    {
+        var json = DetailsJson.Replace("\"creator_app_id\": 322330", "\"creator_app_id\": " + appId);
+        using var stub = new ScriptedStub((req, idx) => (HttpStatusCode.OK, json));
+        var result = await MakeClient(stub).GetPublishedFileDetailsAsync(new PublishedFileId(3808352517));
+        Assert.False(result.IsOk);
+        Assert.Equal(SteamError.Deserialization, result.Error);
     }
 
     [Fact]
@@ -318,6 +462,18 @@ public sealed class SteamWebApiClientTests
     private static SteamWebApiClient MakeClient(ScriptedStub stub, TimeSpan? timeout = null)
         => new(new SteamHttpClientFactory(new SteamOptions { Proxy = ProxyMode.Direct }),
                gate: null, timeout: timeout, endpointOverride: real => stub.Url.TrimEnd('/') + new Uri(real).AbsolutePath);
+
+    private sealed class RecordingFactory(Func<HttpRequestMessage, HttpResponseMessage> respond) : IHttpClientFactory
+    {
+        public Result<HttpClient, SteamError> CreateClient()
+            => Result<HttpClient, SteamError>.Ok(new HttpClient(new RecordingHandler(respond)));
+    }
+
+    private sealed class RecordingHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(respond(request));
+    }
 
     private static string DetailsJson2() => """
     {

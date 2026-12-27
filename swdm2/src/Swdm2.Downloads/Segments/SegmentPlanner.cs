@@ -45,8 +45,10 @@ public sealed class SegmentPlanner
     {
         lock (_gate)
         {
-            if (_pending.TryDequeue(out var seg))
+            while (_pending.TryDequeue(out var seg))
             {
+                // Restored completed ranges are still present in the original pending queue.
+                if (_all.Any(s => s.Start == seg.Start && s.End == seg.End && s.Done)) continue;
                 _inFlight.Add((seg.Start, seg.End));
                 return seg;
             }

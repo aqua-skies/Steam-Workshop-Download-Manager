@@ -1,95 +1,75 @@
-using System.Text;
-using Swdm2.Core.Domain;
-using Swdm2.Core.Paths;
-using Swdm2.Core.Results;
+using System.Diagnostics;
+using Swdm2.Core.Options;
 using Swdm2.Steam.SteamCmd;
 using Swdm2.Steam.Web;
 using Xunit;
 
 namespace Swdm2.Steam.Tests.SteamCmd;
 
-/// <summary>
-/// D3.3 在线集成测试（真实输入，Category=Online）：
-/// - 真实下载 <see cref="SteamCmdDeployer.OfficialZipUrl"/> + 真实进程探针（首跑含自更新自举，可能数分钟）；
-/// - 失败容忍定律（同 D2.3/D2.5 口径）：RateLimited/Network/Timeout/Blocked 等环境结论不算失败，
-///   仅断言"明确 Result 语义"（Ok 或明确 SteamError，不抛异常/不假绿）；
-/// - 非 ASCII 工作区路径约束：部署目录取 %TEMP% 下 ASCII 子目录（实测 Fatal exit=-2 教训）；
-/// - M1 验收锚点：exe 存在 + `+login anonymous +quit` 退出码 ∈ {0,7} + banner 版本串可解析
-///   （实测 `+version` 命令不存在——"Command not found: version"——版本只从 banner 解析）。
-/// </summary>
+/// <summary>Fresh official ZIP deployment and real process probe, followed by an idempotent second ensure.</summary>
 [Trait("Category", "Online")]
 public sealed class SteamCmdDeployerOnlineTests
 {
-    private static bool ShouldSkipOnline
-        => Environment.GetEnvironmentVariable("SWDM2_SKIP_ONLINE") == "1";
-
     [Fact]
     public async Task Online_Deploy_Real_Zip_Probe_Parses_Banner_Version()
     {
-        if (ShouldSkipOnline)
+        if (Environment.GetEnvironmentVariable("SWDM2_SKIP_ONLINE") == "1")
         {
-            Console.WriteLine("[ONLINE-SKIP] SWDM2_SKIP_ONLINE=1");
+            Console.WriteLine("[ONLINE-SKIP] SWDM2_SKIP_ONLINE=1; no fresh deployment validated.");
             return;
         }
 
-        // ASCII 部署根（工作区路径含中文，steamcmd 实测不可启动）；
-        // GetTempPath 在 driver 下被重定向到工作区 .dtmp（可写，沙箱拒 dotnet 进程写真实 %TEMP%）
-        var root = Path.Combine(Path.GetTempPath(), "swdm2_online_sc_" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(root);
-        var paths = new OnlinePaths(root);
-        var deployer = new SteamCmdDeployer(
-            paths,
-            new SteamHttpClientFactory(new Core.Options.SteamOptions { Proxy = Core.Options.ProxyMode.Direct }),
-            new SteamCmdProcessProbe());
-
+        var timeout = OnlineSteamCmdFixture.DeploymentDeadline();
+        var fixture = new OnlineSteamCmdFixture("deployer-fresh", allowReuse: false);
+        using var deadline = new CancellationTokenSource(timeout);
+        var watch = Stopwatch.StartNew();
+        var deployer = new SteamCmdDeployer(fixture.Paths,
+            new SteamHttpClientFactory(new SteamOptions { Proxy = ProxyMode.SystemProxy }), new SteamCmdProcessProbe());
+        fixture.Diag($"test={GetType().FullName}.{nameof(Online_Deploy_Real_Zip_Probe_Parses_Banner_Version)}; deploymentSource=fresh official ZIP and process probe; officialZip={SteamCmdDeployer.OfficialZipUrl}; deadlineSeconds={timeout.TotalSeconds}; optionalExecutableReuse=ignored");
         try
         {
-            var result = await deployer.EnsureAsync();
-
-            if (!result.IsOk)
-            {
-                Console.WriteLine($"[ONLINE-RESULT-FAIL] {result.Error} — 环境阻断，非实现缺陷（换网络条件复验）");
-                Assert.Contains(result.Error ?? SteamError.None, new[]
-                {
-                    SteamError.RateLimited, SteamError.Network, SteamError.Blocked,
-                    SteamError.Timeout, SteamError.NotFound, SteamError.CircuitOpen,
-                    // 沙箱 .dtmp 为中文路径→探针级 ASCII 门控正确拒绝=环境结论；桌面 ASCII %TEMP% 复跑为真绿
-                    SteamError.InvalidConfiguration,
-                });
-                return;
-            }
-
+            Assert.False(Directory.Exists(fixture.Paths.SteamCmdDirectory), "Fresh deployment must start without a previous engine directory.");
+            var result = await deployer.EnsureAsync(deadline.Token);
+            fixture.Diag($"ensure=1; isOk={result.IsOk}; error={result.Error}; exe={result.Value?.ExePath}; version={result.Value?.Version}; elapsedSeconds={watch.Elapsed.TotalSeconds:F1}");
+            Assert.True(result.IsOk, $"Fresh real deployment failed: {result.Error}; evidence={fixture.Root}");
+            Assert.NotNull(result.Value);
             var deployment = result.Value!;
-            Assert.True(File.Exists(deployment.ExePath), "exe 真实落盘");
-            Assert.False(string.IsNullOrEmpty(deployment.Version), "banner 版本串非空");
-            Assert.Matches(@"^\d+$", deployment.Version!);   // 纯数字构建号（如 1788292693）
-            Assert.Equal(64, deployment.ZipSha256.Length);   // sha256 hex 基线
-            Console.WriteLine($"[ONLINE-OK] exe={deployment.ExePath} version={deployment.Version} zipBytes={deployment.ZipBytes} sha={deployment.ZipSha256[..12]}...");
+            Assert.True(File.Exists(deployment.ExePath), "Real executable must exist.");
+            Assert.Equal(Path.Combine(fixture.Paths.SteamCmdDirectory, "steamcmd.exe"), deployment.ExePath,
+                ignoreCase: OperatingSystem.IsWindows());
+            Assert.Matches(@"^\d+$", deployment.Version);
+            Assert.Matches(@"^[0-9A-Fa-f]{64}$", deployment.ZipSha256);
+            Assert.True(deployment.ZipBytes > 0, "Fresh deployment must retain its real ZIP baseline.");
+            File.WriteAllLines(Path.Combine(fixture.Root, "deployment.tsv"), new[]
+            {
+                "exe\tversion\tzip-bytes\tzip-sha256",
+                $"{deployment.ExePath}\t{deployment.Version}\t{deployment.ZipBytes}\t{deployment.ZipSha256}"
+            });
 
-            // 幂等复测：0 请求 0 进程
-            var second = await deployer.EnsureAsync();
-            Assert.True(second.IsOk);
-            Assert.Equal(deployment.Version, second.Value!.Version);
-            Console.WriteLine("[ONLINE-OK] 幂等复测相同版本，0 请求 0 进程");
+            var second = await deployer.EnsureAsync(deadline.Token);
+            fixture.Diag($"ensure=2; isOk={second.IsOk}; error={second.Error}; exe={second.Value?.ExePath}; version={second.Value?.Version}; elapsedSeconds={watch.Elapsed.TotalSeconds:F1}");
+            Assert.True(second.IsOk, $"Idempotent real deployment failed: {second.Error}; evidence={fixture.Root}");
+            Assert.NotNull(second.Value);
+            Assert.Equal(deployment.ExePath, second.Value!.ExePath);
+            Assert.Equal(deployment.Version, second.Value.Version);
+            Assert.Equal(deployment.ZipSha256, second.Value.ZipSha256);
+            Assert.Equal(deployment.ZipBytes, second.Value.ZipBytes);
+            Assert.Equal(deployment.RecordedAtUtc, second.Value.RecordedAtUtc);
+            fixture.Diag($"outcome=Success; freshDeployment=true; idempotentSecondEnsure=true; zipBytes={deployment.ZipBytes}; zipSha256={deployment.ZipSha256}");
+        }
+        catch (OperationCanceledException ex) when (deadline.IsCancellationRequested)
+        {
+            fixture.Diag($"outcome=TotalDeadlineExpired; elapsedSeconds={watch.Elapsed.TotalSeconds:F1}");
+            throw new TimeoutException($"Fresh deployment and idempotent ensure exceeded their {timeout.TotalSeconds:F0}-second total deadline.", ex);
+        }
+        catch (Exception ex)
+        {
+            fixture.Diag($"outcome=Failed; exception={ex.GetType().Name}; message={ex.Message}; elapsedSeconds={watch.Elapsed.TotalSeconds:F1}");
+            throw;
         }
         finally
         {
-            try { Directory.Delete(root, recursive: true); } catch { /* 温度目录，随 %TEMP% 清理 */ }
+            fixture.RetainEvidence();
         }
-    }
-
-    private sealed class OnlinePaths : IPathService
-    {
-        private readonly string _root;
-        public OnlinePaths(string root) => _root = root;
-        public string Root => _root;
-        public PathMode Mode => PathMode.Portable;
-        public string SteamCmdDirectory => Path.Combine(_root, "steamcmd");
-        public string WorkshopContent(AppId app) => Path.Combine(_root, "content", app.Value.ToString());
-        public string DownloadStaging(DownloadTaskId taskId) => Path.Combine(_root, "staging", taskId.Value.ToString());
-        public string LogDirectory => Path.Combine(_root, "logs");
-        public string ConfigFile => Path.Combine(_root, "config.json");
-        public string CredentialsFile => Path.Combine(_root, "credentials.bin");
-        public void EnsureDirectories() { }
     }
 }

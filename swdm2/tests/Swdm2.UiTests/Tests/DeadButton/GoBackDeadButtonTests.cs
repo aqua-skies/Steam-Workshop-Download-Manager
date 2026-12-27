@@ -9,23 +9,20 @@ using Xunit;
 namespace Swdm2.UiTests.Tests.DeadButton;
 
 /// <summary>
-/// t62 死钮 bug 回归（captain 真实输入实锤：点"浏览工坊"后"‹ 返回"钮仍 DISABLED
-/// @632,398 82x45)。
-/// 根因：GoBackCommand CanExecute=BackStackDepth&gt;0，但计时器式切页
-/// （DispatcherTimer swap)结束后不触发 CommandManager.RequerySuggested，
-/// 钮停在初始禁用态。
-/// 修复：PageNavigationService.PushContentDirect（GoBack/Initialize 路径）
-/// 与 Navigate 的 enterTimer 结束处调用 InvalidateRequerySuggested;
-/// ViewModelBase.RaisePropertyChanged 统一传播（同病治理：
-/// Pause/NextPage 等非恒定 CanExecute 命令）。
-/// 沙箱真实鼠标点击不路由（FlaUI 输入族基线同族=环境层）→ 桌面复跑条款
-/// （同 0.5.0 门）;此处钉逻辑层不变量。
+/// 返回按钮逻辑回归：不同路由在 Navigate 返回前提交历史并启用命令，
+/// GoBack 清空历史后禁用命令；同目的重复导航不制造返回历史。
+/// 此处直接检查 CanExecute，不依赖动画或 Dispatcher 计时。
 /// </summary>
 public sealed class GoBackDeadButtonTests
 {
     private sealed class DummyPage : PageBase
     {
         public DummyPage() { Content = new Grid(); }
+    }
+
+    private sealed class DummyDestinationPage : PageBase
+    {
+        public DummyDestinationPage() { Content = new Grid(); }
     }
 
     /// <summary>导航推栈=CanExecute 立即变真（逻辑层直接断言）。</summary>
@@ -46,8 +43,9 @@ public sealed class GoBackDeadButtonTests
         var cmd = new RelayCommand(() => nav.GoBack(), () => nav.BackStackDepth > 0);
         Assert.False(cmd.CanExecute(null)); // 初始栈空
 
-        nav.Navigate<DummyPage>(); // keepInStack=true 推栈（同步部分先执行）
-        Assert.True(nav.BackStackDepth > 0);
+        nav.Navigate<DummyDestinationPage>(); // 不同路由同步推栈
+        Assert.Equal(1, nav.BackStackDepth);
+        Assert.IsType<DummyDestinationPage>(host.Content);
         Assert.True(cmd.CanExecute(null)); // 导航后可返回=死钮修复
     }
 
@@ -66,10 +64,54 @@ public sealed class GoBackDeadButtonTests
         nav.Attach(host);
         nav.Initialize<DummyPage>();
 
-        nav.Navigate<DummyPage>();
+        var original = nav.Current;
+        var cmd = new RelayCommand(() => nav.GoBack(), () => nav.BackStackDepth > 0);
+        Assert.False(cmd.CanExecute(null));
+        nav.Navigate<DummyDestinationPage>();
+        Assert.Equal(1, nav.BackStackDepth);
+        Assert.True(cmd.CanExecute(null));
         Assert.True(nav.GoBack()); // 弹栈成功
         Assert.Equal(0, nav.BackStackDepth);
-        var cmd = new RelayCommand(() => nav.GoBack(), () => nav.BackStackDepth > 0);
+        Assert.Same(original, nav.Current);
+        Assert.Same(original, host.Content);
         Assert.False(cmd.CanExecute(null)); // 栈空=禁用（不自相矛盾）
     }
+
+    /// <summary>重复目的地不构造新页、不推栈，也不错误启用返回命令。</summary>
+    [WpfFact]
+    public void Duplicate_Destination_Does_Not_Create_Back_History()
+    {
+        var host = new ContentControl();
+        var nav = new PageNavigationService();
+        nav.Attach(host);
+        nav.Initialize<DummyPage>();
+        var original = nav.Current;
+        var cmd = new RelayCommand(() => nav.GoBack(), () => nav.BackStackDepth > 0);
+        var factoryCalls = 0;
+
+        nav.Navigate<DummyPage>(() => { factoryCalls++; return new DummyPage(); });
+        Assert.Equal(0, factoryCalls);
+        Assert.Equal(0, nav.BackStackDepth);
+        Assert.Same(original, nav.Current);
+        Assert.Same(original, host.Content);
+        Assert.False(cmd.CanExecute(null));
+        Assert.False(nav.GoBack());
+
+        nav.Navigate<DummyDestinationPage>();
+        var destination = nav.Current;
+        nav.Navigate<DummyDestinationPage>(() => { factoryCalls++; return new DummyDestinationPage(); });
+        Assert.Equal(0, factoryCalls);
+        Assert.Equal(1, nav.BackStackDepth);
+        Assert.Same(destination, nav.Current);
+        Assert.Same(destination, host.Content);
+        Assert.True(cmd.CanExecute(null));
+
+        Assert.True(nav.GoBack());
+        Assert.Same(original, nav.Current);
+        Assert.Same(original, host.Content);
+        Assert.Equal(0, nav.BackStackDepth);
+        Assert.False(cmd.CanExecute(null));
+        Assert.False(nav.GoBack());
+    }
+
 }

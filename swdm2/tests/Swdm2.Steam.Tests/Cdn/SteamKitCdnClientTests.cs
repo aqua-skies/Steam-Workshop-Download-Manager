@@ -1,4 +1,4 @@
-using SteamKit2;
+﻿using SteamKit2;
 using SteamKit2.CDN;
 using Swdm2.Core.Domain;
 using Swdm2.Core.Results;
@@ -20,6 +20,18 @@ public sealed class SteamKitCdnClientTests
 {
     private static readonly byte[] ChunkSha = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14 };
 
+    [Theory]
+    [InlineData(999UL,4000U)]
+    [InlineData(135509255UL,999U)]
+    public async Task Resolver_Rejects_Details_With_Mismatched_Item_Or_Consumer_App(ulong item,uint app)
+    {
+        var client = new SteamKitCdnClient(new SteamKitSessionManager());
+        client.DetailsFunc=(_,_,_)=>Task.FromResult<PubFileSummary?>(
+            new PubFileSummary(item,0,null,null,123,false,Array.Empty<ulong>()) {ConsumerAppId=app});
+        var result=await client.ResolveUgcManifestAsync(new AppId(4000),new PublishedFileId(135509255));
+        Assert.False(result.IsOk);
+        Assert.Equal(SteamError.InvalidConfiguration,result.Error);
+    }
     // ---------- workshop depot 选择（CR 对照 ContentDownloader) ----------
 
     [Fact]
@@ -135,6 +147,27 @@ public sealed class SteamKitCdnClientTests
             }
         };
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Resolver_Only_Attaches_Content_Proof_When_Response_App_Is_Established(bool knownApp)
+    {
+        var seam=GreenChain();
+        var updated=new DateTime(2026,1,1,0,0,0,DateTimeKind.Utc);
+        seam.Details=(_,_,_)=>Task.FromResult<PubFileSummary?>(
+            new PubFileSummary(3808352517,0,null,null,99999999,false,[])
+            {ConsumerAppId=knownApp?4000U:null,RemoteSize=10,RemoteUpdatedUtc=updated});
+        var result=await CreateClient(seam).ResolveUgcManifestAsync(new AppId(4000),new PublishedFileId(3808352517));
+        Assert.True(result.IsOk);
+        if(knownApp)
+        {
+            Assert.Equal(3808352517UL,result.Value!.ResolvedWorkshopItemId);
+            Assert.Equal(99999999UL,result.Value.ResolvedContentHandle);
+            Assert.Equal(updated,result.Value.ResolvedRemoteUpdatedUtc);
+        }
+        else Assert.Null(result.Value!.ResolvedContentHandle);
+    }
+
     /// <summary>-pubfile 全链绿（hcontent→manifest):文件/chunk 列表+depot=workshopdepot。</summary>
     [Fact]
     public async Task Resolve_Pubfile_Green_Chain_Returns_Files_And_Chunks()
@@ -216,11 +249,13 @@ public sealed class SteamKitCdnClientTests
     public async Task Resolve_No_Depot_Key_Returns_AuthRequired()
     {
         var seam = GreenChain();
-        seam.DepotKey = (_, _, _) => Task.FromResult<byte[]?>(null);
+        var reachedFailureSeam = false;
+        seam.DepotKey = (_, _, _) => { reachedFailureSeam = true; return Task.FromResult<byte[]?>(null); };
         var client = CreateClient(seam);
 
-        var result = await client.ResolveUgcManifestAsync(new AppId(4000), new PublishedFileId(1));
+        var result = await client.ResolveUgcManifestAsync(new AppId(4000), new PublishedFileId(3808352517));
 
+        Assert.True(reachedFailureSeam);
         Assert.Equal(SteamError.AuthRequired, result.Error);
     }
 
@@ -229,11 +264,13 @@ public sealed class SteamKitCdnClientTests
     public async Task Resolve_No_Manifest_Request_Code_Returns_AuthRequired()
     {
         var seam = GreenChain();
-        seam.ManifestRequestCode = (_, _, _, _) => Task.FromResult(0UL);
+        var reachedFailureSeam = false;
+        seam.ManifestRequestCode = (_, _, _, _) => { reachedFailureSeam = true; return Task.FromResult(0UL); };
         var client = CreateClient(seam);
 
-        var result = await client.ResolveUgcManifestAsync(new AppId(4000), new PublishedFileId(1));
+        var result = await client.ResolveUgcManifestAsync(new AppId(4000), new PublishedFileId(3808352517));
 
+        Assert.True(reachedFailureSeam);
         Assert.Equal(SteamError.AuthRequired, result.Error);
     }
 
@@ -242,11 +279,13 @@ public sealed class SteamKitCdnClientTests
     public async Task Resolve_No_Cdn_Server_Returns_Network()
     {
         var seam = GreenChain();
-        seam.Server = (_, _) => Task.FromResult<Server?>(null);
+        var reachedFailureSeam = false;
+        seam.Server = (_, _) => { reachedFailureSeam = true; return Task.FromResult<Server?>(null); };
         var client = CreateClient(seam);
 
-        var result = await client.ResolveUgcManifestAsync(new AppId(4000), new PublishedFileId(1));
+        var result = await client.ResolveUgcManifestAsync(new AppId(4000), new PublishedFileId(3808352517));
 
+        Assert.True(reachedFailureSeam);
         Assert.Equal(SteamError.Network, result.Error);
     }
 
@@ -255,13 +294,154 @@ public sealed class SteamKitCdnClientTests
     public async Task Resolve_Manifest_Download_Failure_Returns_Network()
     {
         var seam = GreenChain();
-        seam.DownloadManifest = (_, _, _, _, _, _, _) => Task.FromResult<DepotManifest?>(null);
+        var reachedFailureSeam = false;
+        seam.DownloadManifest = (_, _, _, _, _, _, _) => { reachedFailureSeam = true; return Task.FromResult<DepotManifest?>(null); };
         var client = CreateClient(seam);
 
-        var result = await client.ResolveUgcManifestAsync(new AppId(4000), new PublishedFileId(1));
+        var result = await client.ResolveUgcManifestAsync(new AppId(4000), new PublishedFileId(3808352517));
 
+        Assert.True(reachedFailureSeam);
         Assert.Equal(SteamError.Network, result.Error);
     }
+
+    [Theory]
+    [InlineData("details", false)]
+    [InlineData("depots", false)]
+    [InlineData("key", false)]
+    [InlineData("code", false)]
+    [InlineData("server", false)]
+    [InlineData("auth", false)]
+    [InlineData("manifest", false)]
+    [InlineData("manifest", true)]
+    public async Task Resolve_Http_Failure_At_Any_Stage_Returns_Network(string stage, bool ugcPath)
+    {
+        var seam = GreenChain();
+        var error = new HttpRequestException("TLS failed", new IOException("Unexpected EOF"));
+        switch (stage)
+        {
+            case "details": seam.Details = (_, _, _) => Task.FromException<PubFileSummary?>(error); break;
+            case "depots": seam.AppDepots = (_, _) => Task.FromException<KeyValue?>(error); break;
+            case "key": seam.DepotKey = (_, _, _) => Task.FromException<byte[]?>(error); break;
+            case "code": seam.ManifestRequestCode = (_, _, _, _) => Task.FromException<ulong>(error); break;
+            case "server": seam.Server = (_, _) => Task.FromException<Server?>(error); break;
+            case "auth": seam.CdnAuth = (_, _, _, _) => Task.FromException<string?>(error); break;
+            case "manifest": seam.DownloadManifest = (_, _, _, _, _, _, _) => Task.FromException<DepotManifest?>(error); break;
+            default: throw new ArgumentOutOfRangeException(nameof(stage));
+        }
+
+        var result = await ResolveAsync(CreateClient(seam), ugcPath);
+
+        Assert.False(result.IsOk);
+        Assert.Null(result.Value);
+        Assert.Equal(SteamError.Network, result.Error);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Resolve_Manifest_Timeout_Returns_Timeout_For_Both_Paths(bool ugcPath, bool internalCancellation)
+    {
+        var seam = GreenChain();
+        Exception error = internalCancellation ? new TaskCanceledException("HTTP deadline") : new TimeoutException("Manifest deadline");
+        seam.DownloadManifest = (_, _, _, _, _, _, _) => Task.FromException<DepotManifest?>(error);
+
+        var result = await ResolveAsync(CreateClient(seam), ugcPath);
+
+        Assert.False(result.IsOk);
+        Assert.Null(result.Value);
+        Assert.Equal(SteamError.Timeout, result.Error);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Resolve_Caller_Cancellation_Is_Not_Mapped_To_Transport_Failure(bool ugcPath)
+    {
+        using var cancelled = new CancellationTokenSource();
+        var seam = GreenChain();
+        var calls = 0;
+        seam.DownloadManifest = (_, _, _, _, _, _, ct) =>
+        {
+            calls++;
+            cancelled.Cancel();
+            return Task.FromCanceled<DepotManifest?>(ct);
+        };
+
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => ResolveAsync(CreateClient(seam), ugcPath, cancelled.Token));
+
+        Assert.Equal(cancelled.Token, error.CancellationToken);
+        Assert.Equal(1, calls);
+    }
+
+    [Theory]
+    [InlineData(false, "http")]
+    [InlineData(false, "timeout")]
+    [InlineData(false, "success")]
+    [InlineData(true, "http")]
+    [InlineData(true, "timeout")]
+    [InlineData(true, "success")]
+    public async Task Resolve_Caller_Cancellation_Takes_Precedence_Over_Racing_Transport_Result(bool ugcPath, string outcome)
+    {
+        using var cancelled = new CancellationTokenSource();
+        var seam = GreenChain();
+        var download = seam.DownloadManifest;
+        seam.DownloadManifest = (depot, manifest, code, key, auth, server, ct) =>
+        {
+            cancelled.Cancel();
+            return outcome switch
+            {
+                "http" => Task.FromException<DepotManifest?>(new HttpRequestException("Connection closed during cancellation")),
+                "timeout" => Task.FromException<DepotManifest?>(new TimeoutException("Deadline raced cancellation")),
+                _ => download(depot, manifest, code, key, auth, server, ct),
+            };
+        };
+
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => ResolveAsync(CreateClient(seam), ugcPath, cancelled.Token));
+
+        Assert.Equal(cancelled.Token, error.CancellationToken);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Resolve_PreCancelled_Caller_Does_Not_Start_Any_Stage(bool ugcPath)
+    {
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        var seam = GreenChain();
+        var calls = 0;
+        seam.Details = (_, _, _) => { calls++; throw new InvalidOperationException("Details must not run."); };
+        seam.AppDepots = (_, _) => { calls++; throw new InvalidOperationException("Depots must not run."); };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => ResolveAsync(CreateClient(seam), ugcPath, cancelled.Token));
+
+        Assert.Equal(0, calls);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Resolve_Unexpected_Fault_Is_Not_Disguised_As_Network(bool ugcPath)
+    {
+        var seam = GreenChain();
+        var expected = new InvalidOperationException("Unexpected implementation fault");
+        seam.DownloadManifest = (_, _, _, _, _, _, _) => Task.FromException<DepotManifest?>(expected);
+
+        var actual = await Assert.ThrowsAsync<InvalidOperationException>(() => ResolveAsync(CreateClient(seam), ugcPath));
+
+        Assert.Same(expected, actual);
+    }
+
+    private static Task<Result<ManifestHandle, SteamError>> ResolveAsync(
+        SteamKitCdnClient client, bool ugcPath, CancellationToken ct = default)
+        => ugcPath
+            ? client.ResolvePubFileManifestAsync(new(4000), new(99999999), ct)
+            : client.ResolveUgcManifestAsync(new(4000), new(3808352517), ct);
 
     /// <summary>-ugc 路径：直发 manifest（跳过详情凭证链）。</summary>
     [Fact]

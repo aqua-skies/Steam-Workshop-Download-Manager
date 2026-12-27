@@ -61,6 +61,9 @@ public static class ThrottleBuckets
 
     /// <summary>store.steampowered.com 搜索（⚠️[参数待重标定] 250ms 起点）。</summary>
     public const string Store = "store";
+
+    /// <summary>api.steampowered.com 新闻（ISteamNews/GetNewsForApp；SN-7 R-F：**§8-B 实测标定 50ms=60/60 零失败**，未知桶 Zero 旁路由此关闭）。</summary>
+    public const string News = "news";
 }
 
 /// <summary>
@@ -81,6 +84,8 @@ public sealed class Throttler : IThrottler
         [ThrottleBuckets.CommunityBrowse] = TimeSpan.FromSeconds(1),
         [ThrottleBuckets.Api] = TimeSpan.FromMilliseconds(100),
         [ThrottleBuckets.Store] = TimeSpan.FromMilliseconds(250),
+        // SN-7 R-F：§8-B 实测标定（50ms×60 连发零失败），勿改
+        [ThrottleBuckets.News] = TimeSpan.FromMilliseconds(50),
     };
 
     private readonly IReadOnlyDictionary<string, TimeSpan> _intervals;

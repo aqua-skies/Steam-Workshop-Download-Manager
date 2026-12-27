@@ -19,6 +19,8 @@ public enum DownloadProvider
 /// </summary>
 public sealed record DownloadTask
 {
+    /// <summary>Explicit direct-file URL; never inferred from a workshop preview image.</summary>
+    public string? SourceUrl { get; init; }
     /// <summary>任务 id（Guid 唯一）。</summary>
     public DownloadTaskId Id { get; init; }
 

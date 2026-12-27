@@ -8,7 +8,7 @@ namespace Swdm2.Steam.SteamCmd;
 /// <summary>
 /// steamcmd runner 契约（D3.4，1.x steamcmd_engine.py 移植）：
 /// 批拼命令（+force_install_dir +login anonymous +workshop_download_item [+validate] +quit）
-/// + 1.x 正则成功三元判定 + Sweep 校验 + 失败清空目录 + stdin 关闭
+/// + 1.x 正则成功三元判定 + Sweep 校验 + 失败保留原生断点 + stdin 关闭
 /// + 三段式收割看门狗（输出停滞+磁盘停滞→终止；取消→杀全树；自然退出）+ 输出脱敏（Core D1.5）。
 /// </summary>
 public interface ISteamCmdRunner
@@ -16,7 +16,8 @@ public interface ISteamCmdRunner
     /// <summary>
     /// 下载单个工坊物品（阻塞至进程退出；D3.5 provider 按队列驱动）。
     /// 成功判定=三元（Success 正则匹配 **且** Sweep 产物目录递归非空 **且** 退出码 ∈ {0,7}）。
-    /// 失败=清空该物品 content+downloads 目录（防半成品残留；1.x 重下幂等同义）。
+    /// InstallDir 须为隔离且稳定的原生 staging 根；失败/取消保留 content、downloads 和 manifests 供续传。
+    /// 只有 Outcome.Success 可由调用方提交至最终 Mod 库，Result.Ok 本身不代表下载成功。
     /// </summary>
     Task<Result<SteamCmdRunResult, SteamError>> DownloadAsync(SteamCmdRunRequest request,
         IProgress<SteamCmdProgress>? progress = null, CancellationToken ct = default,
@@ -51,7 +52,11 @@ public sealed record SteamCmdRunResult(
 public enum SteamCmdOutcome { Success, LoginFailure, ItemNotFound, Failed, Cancelled, StallKilled }
 
 /// <summary>实时进度报告（1.x on_progress 对应；-1 百分比=不确定）。</summary>
-public sealed record SteamCmdProgress(int Percent, long BytesEstimated, string Message);
+public sealed record SteamCmdProgress(int Percent, long BytesEstimated, string Message)
+{
+    /// <summary>False means no transferred-byte sample exists; zero is only a placeholder.</summary>
+    public bool BytesReceivedKnown { get; init; } = true;
+}
 
 /// <summary>
 /// runner 级可观测接口（D3.5 provider 节流信号桥接预留；1.x on_throttle_signal 同义）。

@@ -29,6 +29,8 @@ public sealed record ProgressSnapshot(
     IReadOnlyList<int>? Segments,
     string? Message)
 {
+    /// <summary>Whether BytesReceived is an actual byte sample. False preserves a placeholder without claiming zero received.</summary>
+    public bool BytesReceivedKnown { get; init; } = true;
     /// <summary>分段数可空单值构造（常见场景）。</summary>
     public ProgressSnapshot(
         DownloadTaskId taskId, DownloadState? state, ulong bytesReceived, ulong? totalBytes,
@@ -44,6 +46,7 @@ public sealed record ProgressSnapshot(
            && TaskId == other.TaskId
            && State == other.State
            && BytesReceived == other.BytesReceived
+           && BytesReceivedKnown == other.BytesReceivedKnown
            && TotalBytes == other.TotalBytes
            && SpeedBytesPerSec == other.SpeedBytesPerSec
            && Eta == other.Eta
@@ -57,6 +60,7 @@ public sealed record ProgressSnapshot(
         hash.Add(TaskId);
         hash.Add(State);
         hash.Add(BytesReceived);
+        hash.Add(BytesReceivedKnown);
         hash.Add(TotalBytes);
         hash.Add(SpeedBytesPerSec);
         hash.Add(Eta);

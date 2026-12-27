@@ -105,11 +105,20 @@ public sealed class DpapiCredentialStore : ICredentialStore, IDisposable
 
         await using var stream = new FileStream(_filePath, FileMode.Open, FileAccess.Read, FileShare.Read,
                                                 bufferSize: 4096, FileOptions.Asynchronous);
-        var dict = await JsonSerializer.DeserializeAsync<Dictionary<string, string>>(stream, cancellationToken: ct)
-                       .ConfigureAwait(false)
-                   ?? new Dictionary<string, string>();
+        Dictionary<string, string>? dict;
+        try
+        {
+            dict = await JsonSerializer.DeserializeAsync<Dictionary<string, string>>(stream, cancellationToken: ct)
+                       .ConfigureAwait(false);
+        }
+        catch (JsonException ex)
+        {
+            // C2：JSON 损坏包装为不含明文的域语义异常（JsonException 显式包装传播；IOException 等其他异常不拦截）
+            throw new CredentialStoreException("凭据文件格式损坏（非合法 JSON）。", ex);
+        }
+        var entries = dict ?? new Dictionary<string, string>();
         // 反序列化后的字典比较器不保证大小写不敏感；统一重建
-        return new Dictionary<string, string>(dict, StringComparer.OrdinalIgnoreCase);
+        return new Dictionary<string, string>(entries, StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>原子写入：临时文件 + Move（崩溃不产生半截凭据文件）。</summary>

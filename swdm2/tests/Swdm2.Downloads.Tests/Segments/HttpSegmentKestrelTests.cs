@@ -150,8 +150,8 @@ public sealed class HttpSegmentKestrelTests : IDisposable
         return start <= end && start < total;
     }
 
-    private static string TempPath(string name)
-        => Path.Combine(Path.GetTempPath(), "swdm-d45-" + Guid.NewGuid().ToString("N")[..8], name);
+    private static string TempPath(string name) // DL-9: 可写基目录注入
+        => TempRoot.NewFilePath("swdm-d45-", name);
 
     public void Dispose()
     {
@@ -167,7 +167,7 @@ public sealed class ResumeStoreAndPlannerTests
     [Fact]
     public async Task ResumeStore_Roundtrip_And_Corrupt_Tolerance()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "swdm-d45-rs-" + Guid.NewGuid().ToString("N")[..8]);
+        var dir = TempRoot.NewDir("swdm-d45-rs-"); // DL-9: 可写基目录注入
         Directory.CreateDirectory(dir);
         var dest = Path.Combine(dir, "f.bin");
         var store = new JsonResumeStore();

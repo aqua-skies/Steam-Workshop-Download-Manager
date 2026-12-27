@@ -1,4 +1,4 @@
-<pages:PageBase x:Class="Swdm2.App.Views.GameSelectPage"
+﻿<pages:PageBase x:Class="Swdm2.App.Views.GameSelectPage"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
@@ -12,24 +12,50 @@
       候选 ListBox 绑单一 ObservableCollection 实例=原地更新（无重绘闪烁）。
       颜色一律 DynamicResource swdm-*（t2 §1.4 不变量③）。
     -->
-    <StackPanel Margin="16">
+    <Grid Margin="16" Background="{DynamicResource swdm-SurfaceCanvasBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
         <TextBlock Text="选择游戏" FontSize="18" FontWeight="Bold"
                    Foreground="{DynamicResource swdm-TextPrimaryBrush}"
                    Margin="0,0,0,12"/>
-        <TextBox AutomationProperties.AutomationId="GameSelectPage_SearchBox"
+        <TextBox Grid.Row="1" Style="{DynamicResource swdm-InputStyle}" AutomationProperties.AutomationId="GameSelectPage_SearchBox"
                  Text="{Binding SearchTerm, UpdateSourceTrigger=PropertyChanged}"
                  KeyDown="SearchBox_KeyDown"
                  Padding="10,8" FontSize="14" Margin="0,0,0,4"/>
         <!-- 即时反馈状态（输入即刻变化，不等网络） -->
-        <TextBlock AutomationProperties.AutomationId="GameSelectPage_StatusHint"
+        <TextBlock Grid.Row="2" AutomationProperties.AutomationId="GameSelectPage_StatusHint"
                    Text="{Binding StatusHint}" FontSize="12"
                    Foreground="{DynamicResource swdm-TextSecondaryBrush}"
                    Margin="0,0,0,8"/>
         <!-- 候选列表：原地更新（集合实例不变，ItemsControl 容器复用） -->
-        <ListBox AutomationProperties.AutomationId="GameSelectPage_SuggestionList"
+        <ListBox Grid.Row="3" Background="{DynamicResource swdm-SurfaceInputBrush}"
+                 BorderBrush="{DynamicResource swdm-StrokeInputBrush}" Foreground="{DynamicResource swdm-TextPrimaryBrush}"
+                 ScrollViewer.VerticalScrollBarVisibility="Auto" HorizontalContentAlignment="Stretch"
+                 AutomationProperties.AutomationId="GameSelectPage_SuggestionList"
                  ItemsSource="{Binding Suggestions}"
                  MouseDoubleClick="SuggestionList_MouseDoubleClick"
-                 Height="220" Margin="0,0,0,12">
+                 Margin="0,0,0,12">
+            <ListBox.ItemContainerStyle>
+                <Style TargetType="ListBoxItem">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                    <Setter Property="Foreground" Value="{DynamicResource swdm-TextPrimaryBrush}"/>
+                    <Setter Property="Template"><Setter.Value>
+                        <ControlTemplate TargetType="ListBoxItem">
+                            <Border x:Name="ItemChrome" Background="{DynamicResource swdm-SurfaceInputBrush}"
+                                    BorderBrush="Transparent" BorderThickness="1" Padding="8,4">
+                                <ContentPresenter/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ItemChrome" Property="Background" Value="{DynamicResource swdm-SurfaceCardHoverBrush}"/></Trigger>
+                                <Trigger Property="IsSelected" Value="True"><Setter TargetName="ItemChrome" Property="Background" Value="{DynamicResource swdm-SurfaceSelectedBrush}"/></Trigger>
+                                <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="ItemChrome" Property="BorderBrush" Value="{DynamicResource swdm-StrokeFocusBrush}"/></Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value></Setter>
+                </Style>
+            </ListBox.ItemContainerStyle>
             <ListBox.ItemTemplate>
                 <DataTemplate>
                     <StackPanel Orientation="Horizontal" Margin="0,4">
@@ -45,11 +71,11 @@
                 </DataTemplate>
             </ListBox.ItemTemplate>
         </ListBox>
-        <Button AutomationProperties.AutomationId="GameSelectPage_ConfirmButton"
+        <Button Grid.Row="4" Style="{DynamicResource swdm-PrimaryButtonStyle}" AutomationProperties.AutomationId="GameSelectPage_ConfirmButton"
                 Content="确认选择"
                 Command="{Binding ConfirmCommand}"
                 Padding="20,8" FontSize="14" HorizontalAlignment="Left"
                 Foreground="{DynamicResource swdm-TextOnAccentBrush}"
                 Background="{DynamicResource swdm-Accent500Brush}"/>
-    </StackPanel>
+    </Grid>
 </pages:PageBase>

@@ -1,3 +1,4 @@
+﻿using Swdm2.Steam.Workshop;
 using System.Collections.ObjectModel;
 using System;
 using System.Collections.Generic;
@@ -16,13 +17,25 @@ public sealed record WorkshopBrowseItem(
     string Title,
     string Author,
     IReadOnlyList<string> Tags,
-    long Subscribers,
-    DateTimeOffset UpdatedAt,
+    long? Subscribers,
+    DateTimeOffset? UpdatedAt,
     string? PreviewImageUrl,
     AppId? AppId = null)
 {
+    /// <summary>Absent metadata stays null through mapping, sorting and display.</summary>
+    public long? KnownSubscribers => Subscribers;
+    public DateTimeOffset? KnownUpdatedAt => UpdatedAt;
+    public string SubscribersText => KnownSubscribers is { } count
+        ? count.ToString("N0", CultureInfo.CurrentCulture) + " 订阅" : "订阅数未知";
+    public string UpdatedAtText => KnownUpdatedAt is { } date
+        ? date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "更新时间未知";
+
     /// <summary>有预览图（缩略图槽位显隐绑定源；null/空=占位灰底）。</summary>
-    public bool HasPreview => !string.IsNullOrEmpty(PreviewImageUrl);
+    public WorkshopPreviewSource PreviewSource { get; init; }
+    public WorkshopPreviewDescriptor Preview => WorkshopPreviewDescriptor.FromUrl(PreviewImageUrl, PreviewSource);
+    public bool HasPreview => Preview.HasPreview;
+    // Keep the source URL for provenance, but never ask Image to load an unavailable preview.
+    public string? RenderablePreviewUrl => HasPreview ? PreviewImageUrl : null;
 
     /// <summary>类别副标题（D9.1:类别后置=首个 tag;tag 串以 · 分隔）。</summary>
     public string CategorySubtitle =>
@@ -31,7 +44,7 @@ public sealed record WorkshopBrowseItem(
     /// <summary>
     /// D9.2/t68:真实工坊条目（CommunityWorkshopBrowseSource HTML 解析出口）→
     /// App 域 VM 条目。Id=真实 PublishedFileId(long);作者/订阅数/更新时间
-    /// 社区源暂未解析=诚实 0/MinValue（详情页 API 补全；不造假）。
+    /// 未提供元数据时保留 null 并显示未知。
     /// </summary>
     public static IReadOnlyList<WorkshopBrowseItem> FromEntries(
         IEnumerable<Swdm2.Steam.Workshop.WorkshopBrowseEntry> entries, AppId appId)
@@ -46,10 +59,10 @@ public sealed record WorkshopBrowseItem(
                 Title: e.Title,
                 Author: e.Author ?? string.Empty,
                 Tags: e.Tags,
-                Subscribers: e.Subscribers ?? 0,
-                UpdatedAt: e.UpdatedAt ?? DateTimeOffset.MinValue,
+                Subscribers: e.Subscribers,
+                UpdatedAt: e.UpdatedAt,
                 PreviewImageUrl: e.PreviewImageUrl,
-                AppId: appId));
+                AppId: appId) { PreviewSource = e.PreviewSource });
         }
         return items;
     }

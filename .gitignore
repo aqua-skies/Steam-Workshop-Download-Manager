@@ -37,3 +37,33 @@ swdm2/.dtmp/
 
 VibeMath/
 nekoblog.html
+# DSH agent temp evidence (2026-10-11 checkpoint)
+/*.txt
+swdm2/out_*.txt
+swdm2/build_*.txt
+swdm2/dlk_*.txt
+swdm2/pr3_*.txt
+swdm2/ui_ia*.txt
+swdm2/ui_m5_*.txt
+swdm2/b4_*.txt
+swdm2/repro_b4_*.txt
+swdm2/sn3_*.txt
+swdm2/m4_git_status.txt
+swdm2/news_price_pts.txt
+swdm2/ctor_pts.txt
+swdm2/coll_assign.txt
+swdm2/with_expr.txt
+swdm2/test*.txt
+swdm2/steam_driver.txt
+swdm2/s01_*.txt
+swdm2/bdaa_*.txt
+swdm2/out2.txt
+swdm2/out.txt
+
+# checkpoint fix (2026-10-11): keep temp/scratch out of the repo
+.dtmp/
+swdm2/dlk_*.csv
+swdm2/src/Swdm2.Steam/build_prices.txt
+swdm2/tests/**/build_*.txt
+swdm2/tests/**/test_*.txt
+swdm2/tests/**/run_*.txt

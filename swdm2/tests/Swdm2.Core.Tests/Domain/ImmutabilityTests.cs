@@ -18,7 +18,7 @@ public sealed class ImmutabilityTests
         Assert.Equal("标题", item.Title);          // 原实例未被修改
         Assert.Equal("改名", clone.Title);
         Assert.NotSame(item, clone);
-        // with 走拷贝构造：Dependencies 数组引用共享，但仅以 IReadOnlyList 暴露（不可写，C5）
+        // A title-only with clone may safely share the immutable collection wrapper.
         Assert.Equal(item.Dependencies, clone.Dependencies);
     }
 
@@ -42,6 +42,18 @@ public sealed class ImmutabilityTests
         var item = new WorkshopItem(new PublishedFileId(100), new AppId(440), "标题");
         Assert.NotNull(item.Dependencies);
         Assert.Empty(item.Dependencies);
+        Assert.False(item.DependenciesKnown);
+    }
+
+    [Fact]
+    public void WorkshopItem_Unknown_Dependencies_Differ_From_Confirmed_Empty_List()
+    {
+        var unknown = new WorkshopItem(new(100), new(440), "title");
+        var knownEmpty = new WorkshopItem(new(100), new(440), "title", Array.Empty<PublishedFileId>());
+
+        Assert.True(knownEmpty.DependenciesKnown);
+        Assert.NotEqual(unknown, knownEmpty);
+        Assert.True((knownEmpty with { Title = "renamed" }).DependenciesKnown);
     }
 
     [Fact]

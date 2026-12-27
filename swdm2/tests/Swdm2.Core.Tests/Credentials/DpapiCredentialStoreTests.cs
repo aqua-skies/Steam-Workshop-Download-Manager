@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using Swdm2.Core.Credentials;
 using Swdm2.Core.Paths;
 
@@ -111,6 +112,23 @@ public sealed class DpapiCredentialStoreTests
             Assert.NotNull(ex.InnerException);
             Assert.DoesNotContain(Secret, ex.InnerException!.Message);
             Assert.DoesNotContain(Secret, ex.ToString());
+        }
+        finally { Cleanup(tempDir); }
+    }
+
+    /// <summary>验收判据：credentials.bin 内容非合法 JSON → 抛 CredentialStoreException（JsonException 包装为域语义异常，不外泄）。</summary>
+    [Fact]
+    public async Task Corrupted_Json_Throws_CredentialStoreException()
+    {
+        using var store = CreateInTempDir(out var tempDir, out var credFile);
+        try
+        {
+            await File.WriteAllTextAsync(credFile, "这不是 json");
+
+            var ex = await Assert.ThrowsAsync<CredentialStoreException>(
+                async () => await store.GetPasswordAsync("user@example.com"));
+            Assert.Contains("非合法 JSON", ex.Message);
+            Assert.IsType<JsonException>(ex.InnerException);
         }
         finally { Cleanup(tempDir); }
     }

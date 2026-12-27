@@ -69,4 +69,78 @@ public sealed class TransitionWiringTests
             t => t.Phase == PageTransitionOrchestrator.Phase.DetailEnter);
         Assert.NotEqual(PageTransitionOrchestrator.TransitionState.Idle, orchestrator.State);
     }
+
+    /// <summary>
+    /// M-IA2 接线（g_ia_plan §3 / R15 三点序）：SphereProfile+SphereForwardOrder
+    /// 时间线形状=mainYield 0-250→textFade 150-350（重叠 100）→tabDrawer 350-550
+    /// →detailEnter 550-800。⚠️[参数待重标定] 断言锚=当前起点值，日间门
+    /// （球体→主页过场读图复核+几何量化）重标定后同步更新。
+    /// </summary>
+    [WpfFact]
+    public void Sphere_Profile_Wires_R15_Three_Step_Timeline()
+    {
+        var orchestrator = new PageTransitionOrchestrator();
+        orchestrator.StartForward(new TransitionTargets
+        {
+            TextPanel = new Grid(),
+            TabStrip = new Border(),
+            MainArea = new Grid(),
+            IncomingPage = new DummyPage(),
+        }, TransitionTimingProfile.SphereProfile, PageTransitionOrchestrator.SphereForwardOrder);
+
+        var timeline = orchestrator.Timeline;
+        Assert.Equal(4, timeline.Count);
+        Assert.Equal(PageTransitionOrchestrator.Phase.MainYield, timeline[0].Phase);
+        Assert.Equal(0, timeline[0].StartMs);
+        Assert.Equal(250, timeline[0].DurationMs);
+        Assert.Equal(PageTransitionOrchestrator.Phase.TextFade, timeline[1].Phase);
+        Assert.Equal(150, timeline[1].StartMs);
+        Assert.Equal(200, timeline[1].DurationMs);
+        Assert.Equal(PageTransitionOrchestrator.Phase.TabDrawer, timeline[2].Phase);
+        Assert.Equal(350, timeline[2].StartMs);
+        Assert.Equal(200, timeline[2].DurationMs);
+        Assert.Equal(PageTransitionOrchestrator.Phase.DetailEnter, timeline[3].Phase);
+        Assert.Equal(550, timeline[3].StartMs);
+        Assert.Equal(250, timeline[3].DurationMs);
+        Assert.Equal(800, timeline[3].EndMs);
+        Assert.NotEqual(PageTransitionOrchestrator.TransitionState.Idle, orchestrator.State);
+    }
+
+    /// <summary>
+    /// M-IA2 对齐门：SwapDirect 挂树时刻（SphereHomePage.ForwardPhaseBudgetMs）
+    /// ==球体编排 detailEnter 起点=用户看见 GameHub 进入（编排/导航同口径）。
+    /// </summary>
+    [WpfFact]
+    public void Sphere_Forward_Budget_Matches_DetailEnter_Start()
+    {
+        var orchestrator = new PageTransitionOrchestrator();
+        orchestrator.StartForward(new TransitionTargets
+        {
+            TextPanel = new Grid(),
+            TabStrip = new Border(),
+            MainArea = new Grid(),
+            IncomingPage = new DummyPage(),
+        }, TransitionTimingProfile.SphereProfile, PageTransitionOrchestrator.SphereForwardOrder);
+
+        var detailEnter = Assert.Single(orchestrator.Timeline,
+            t => t.Phase == PageTransitionOrchestrator.Phase.DetailEnter);
+        Assert.Equal(SphereHomePage.ForwardPhaseBudgetMs, detailEnter.StartMs);
+    }
+
+    /// <summary>M-IA2：order 参数缺省=ForwardOrder 零行为变更（TextFade 打头）。</summary>
+    [WpfFact]
+    public void Default_Order_Unchanged_When_Order_Omitted()
+    {
+        var orchestrator = new PageTransitionOrchestrator();
+        orchestrator.StartForward(new TransitionTargets
+        {
+            TextPanel = new Grid(),
+            TabStrip = new Border(),
+            MainArea = new Grid(),
+            IncomingPage = new DummyPage(),
+        });
+
+        Assert.Equal(PageTransitionOrchestrator.Phase.TextFade, orchestrator.Timeline[0].Phase);
+        Assert.Equal(PageTransitionOrchestrator.Phase.DetailEnter, orchestrator.Timeline[3].Phase);
+    }
 }

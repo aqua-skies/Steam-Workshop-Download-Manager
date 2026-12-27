@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -50,7 +49,7 @@ public sealed class StoreSearchClient : IStoreSearchClient
         if (string.IsNullOrWhiteSpace(term))
             return Task.FromResult(Result<IReadOnlyList<GameInfo>, SteamError>.Fail(SteamError.InvalidConfiguration));
 
-        if (_gate?.IsApiUnreachable == true) // 可达性门同 Web API（Store 端点统一门）
+        if (_gate?.IsStoreUnreachable == true) // Store 状态独立于 Api；未验证可达时零请求。
             return Task.FromResult(Result<IReadOnlyList<GameInfo>, SteamError>.Fail(SteamError.Network));
 
         // D2.4 集成：节流 acquire → 熔断门 → 请求 → 结果计熔断（bucket=store)
@@ -105,9 +104,9 @@ public sealed class StoreSearchClient : IStoreSearchClient
                                       .ConfigureAwait(false);
                 var items = payload?.Items ?? new List<StoreSearchItem>();
                 var games = items
-                    .Where(i => !string.IsNullOrEmpty(i.Id) && !string.IsNullOrEmpty(i.Name))
+                    .Where(i => i.Id is > 0 && !string.IsNullOrEmpty(i.Name))
                     .Select(i => new GameInfo(
-                        id: new AppId(int.Parse(i.Id!, CultureInfo.InvariantCulture)),
+                        id: new AppId(i.Id!.Value),
                         name: i.Name!))
                     .ToList();
                 return Result<IReadOnlyList<GameInfo>, SteamError>.Ok(games);
@@ -151,7 +150,8 @@ public sealed class StoreSearchClient : IStoreSearchClient
         public string? Name { get; set; }
 
         [JsonPropertyName("id")]
-        public string? Id { get; set; }
+        [JsonConverter(typeof(StoreSearchAppIdConverter))]
+        public int? Id { get; set; }
 
         [JsonPropertyName("tiny_image")]
         public string? TinyImage { get; set; }

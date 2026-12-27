@@ -19,7 +19,7 @@ namespace Swdm2.Steam.Web;
 /// </summary>
 public sealed class SteamWebApiClient : ISteamWebApiClient
 {
-    private const string DetailsEndpoint = "https://api.steampowered.com/IPublishedFileService/GetDetails/v1/";
+    private const string DetailsEndpoint = "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/";
     private const string CollectionEndpoint = "https://api.steampowered.com/ISteamRemoteStorage/GetCollectionDetails/v1/";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -50,7 +50,7 @@ public sealed class SteamWebApiClient : ISteamWebApiClient
         _throttler = throttler;
         _breaker = breaker;
         _timeout = timeout ?? TimeSpan.FromSeconds(15);
-        _endpointOverride = endpointOverride ?? (_ => DetailsEndpoint);
+        _endpointOverride = endpointOverride ?? (endpoint => endpoint);
     }
 
     public async Task<Result<WorkshopItem, SteamError>> GetPublishedFileDetailsAsync(PublishedFileId id, CancellationToken ct = default)
@@ -132,8 +132,13 @@ public sealed class SteamWebApiClient : ISteamWebApiClient
             if (payload?.Response?.PublishedFileDetails is null or { Count: 0 })
                 return Result<IReadOnlyList<WorkshopItem>, SteamError>.Fail(SteamError.NotFound);
 
-            var items = payload.Response.PublishedFileDetails
-                .Where(d => d.Result == 1)
+            var details = payload.Response.PublishedFileDetails.Where(d => d.Result == 1).ToList();
+            // Missing/invalid app identity is malformed metadata, never a synthetic AppId.
+            if (details.Any(d => (d.HasConsumerAppId ? d.ConsumerAppId : d.CreatorAppId) is null or <= 0))
+                return Result<IReadOnlyList<WorkshopItem>, SteamError>.Fail(SteamError.Deserialization);
+            if (details.Any(d => d.RequiredItems?.Contains(0UL) == true))
+                return Result<IReadOnlyList<WorkshopItem>, SteamError>.Fail(SteamError.Deserialization);
+            var items = details
                 .Select(MapToWorkshopItem)
                 .Where(i => i is not null)
                 .Cast<WorkshopItem>()
@@ -248,15 +253,22 @@ public sealed class SteamWebApiClient : ISteamWebApiClient
 
     private static WorkshopItem? MapToWorkshopItem(FileDetail d)
     {
-        if (!ulong.TryParse(d.PublishedFileId, CultureInfo.InvariantCulture, out var id))
+        // A workshop upload tool can differ from the game that consumes the item.
+        // Older RemoteStorage responses omit consumer_app_id; retain their creator field fallback.
+        var appId = d.HasConsumerAppId ? d.ConsumerAppId : d.CreatorAppId;
+        if (!ulong.TryParse(d.PublishedFileId, CultureInfo.InvariantCulture, out var id) || id == 0
+            || appId is null or <= 0)
             return null;
         return new WorkshopItem(
             id: new PublishedFileId(id),
-            appId: d.CreatorAppId.HasValue ? new AppId(d.CreatorAppId.Value) : new AppId(0),
-            title: d.Title ?? string.Empty)
+            appId: new AppId(appId.Value),
+            title: d.Title ?? string.Empty,
+            dependencies: d.RequiredItems?.Select(id => new PublishedFileId(id)))
         {
             Description = d.Description,
+            IsCollection = d.FileType switch { 0 => false, 2 => true, _ => null },
             FileSize = d.FileSize,
+            ContentHandle = d.HContentFile is > 0 ? d.HContentFile : null,
             PreviewUrl = d.PreviewUrl,
             Creator = d.Creator,
             LastUpdatedUtc = d.TimeUpdated.HasValue
@@ -294,6 +306,9 @@ public sealed class SteamWebApiClient : ISteamWebApiClient
 
     private sealed record FileDetail
     {
+        [JsonPropertyName("file_type")]
+        public int? FileType { get; init; }
+
         [JsonPropertyName("publishedfileid")]
         public string? PublishedFileId { get; init; }
 
@@ -306,6 +321,15 @@ public sealed class SteamWebApiClient : ISteamWebApiClient
         [JsonPropertyName("creator_app_id")]
         public int? CreatorAppId { get; init; }
 
+        [JsonPropertyName("consumer_app_id")]
+        public int? ConsumerAppId
+        {
+            get => _consumerAppId;
+            init { _consumerAppId = value; HasConsumerAppId = true; }
+        }
+        private readonly int? _consumerAppId;
+        internal bool HasConsumerAppId { get; private init; }
+
         [JsonPropertyName("title")]
         public string? Title { get; init; }
 
@@ -313,7 +337,19 @@ public sealed class SteamWebApiClient : ISteamWebApiClient
         public string? Description { get; init; }
 
         [JsonPropertyName("file_size")]
+        [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
         public ulong? FileSize { get; init; }
+
+        // SteamKit's PublishedFileDetails.hcontent_file is already consumed by
+        // SteamKitCdnClient.MapDetails as the opaque workshop content handle.
+        [JsonPropertyName("hcontent_file")]
+        [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
+        public ulong? HContentFile { get; init; }
+
+        // RemoteStorage commonly omits dependency metadata. Absence is not an empty list.
+        [JsonPropertyName("required_items")]
+        [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
+        public List<ulong>? RequiredItems { get; init; }
 
         [JsonPropertyName("preview_url")]
         public string? PreviewUrl { get; init; }
@@ -365,7 +401,11 @@ public sealed class SteamWebApiClient : ISteamWebApiClient
             _state = state;
         }
         public bool IsApiUnreachable
-            => _state.Current.TryGetValue(EndpointKind.Api, out var s) && s.Reach == Reachability.Unreachable;
+            => IsUnreachable(EndpointKind.Api);
+        public bool IsStoreUnreachable => IsUnreachable(EndpointKind.Store);
+        private bool IsUnreachable(EndpointKind endpoint)
+            => !_state.Current.TryGetValue(endpoint, out var status)
+                || status.Reach is not (Reachability.Direct or Reachability.ViaProxy);
     }
 
     /// <summary>集合子项（id + filetype;0=Collection，GetCollectionDetails 端点语义）。</summary>

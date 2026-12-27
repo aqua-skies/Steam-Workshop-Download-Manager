@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.RegularExpressions;
+using AngleSharp.Html.Parser;
 using Swdm2.Core.Domain;
 
 namespace Swdm2.Steam.Community;
@@ -10,7 +11,7 @@ namespace Swdm2.Steam.Community;
 /// 但 `<a href=".../sharedfiles/filedetails/?id=N">` + `<img src="...ugc..." alt="标题">` 稳定；
 /// detail 页旧类（workshopItemTitle/creatorsBlock）仍稳定。
 /// 设计对照：解析失败 → 调用方 Fail(Deserialization)，不抛异常、不返回半假数据。
-/// </>(非 AngleSharp 依赖：目标锚点稳定且页可达 679KB 全量 DOM 解析成本高；改版由 fixture 测试守）
+/// 详情富文本与作者使用 DOM 子树选择，避免正则跨标签污染。
 /// </summary>
 public static class CommunityHtmlParser
 {
@@ -67,12 +68,29 @@ public static class CommunityHtmlParser
     public static string? TryParseCreator(string html)
     {
         ArgumentNullException.ThrowIfNull(html);
-        var block = Regex.Match(html, @"class=""creatorsBlock""(.{0,600})",
-            RegexOptions.CultureInvariant | RegexOptions.Singleline);
-        if (!block.Success) return null;
-        var m = Regex.Match(block.Groups[1].Value, @"steamcommunity\.com/id/([^""/]+)",
-            RegexOptions.CultureInvariant);
-        return m.Success ? WebUtility.HtmlDecode(m.Groups[1].Value) : null;
+        using var document = new HtmlParser().ParseDocument(html);
+        var node = document.QuerySelector(".creatorsBlock a[href*='/id/'], .creatorsBlock a[href*='/profiles/']");
+        var name = CommunityDomText.Read(node);
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            // Steam overlays the profile link over a sibling containing the visible persona name.
+            var content = node?.ParentElement?.QuerySelector(".friendBlockContent");
+            if (content is not null)
+            {
+                foreach (var status in content.QuerySelectorAll(".friendSmallText")) status.Remove();
+                name = CommunityDomText.Read(content);
+            }
+        }
+        return string.IsNullOrWhiteSpace(name) ? null : name;
+    }
+
+    /// <summary>Visible description text; absent content remains null rather than fabricated metadata.</summary>
+    public static string? TryParseDescription(string html)
+    {
+        ArgumentNullException.ThrowIfNull(html);
+        using var document = new HtmlParser().ParseDocument(html);
+        var text = CommunityDomText.Read(document.QuerySelector(".workshopItemDescription#highlightContent, .workshopItemDescription"));
+        return string.IsNullOrWhiteSpace(text) ? null : text;
     }
 
     /// <summary>解析 detail 页预览图（首个 ugc 图片=物品预览）。</summary>
@@ -94,6 +112,22 @@ public static class CommunityHtmlParser
         var m = Regex.Match(html, @"myworkshopfiles/\?appid=(\d+)",
             RegexOptions.CultureInvariant);
         return m.Success && int.TryParse(m.Groups[1].Value, out var v) && v > 0 ? new AppId(v) : null;
+    }
+
+    /// <summary>Classify only a page that establishes its own file identity; unknown stays unknown.</summary>
+    public static bool? TryParseIsCollection(string html, PublishedFileId id, AppId appId)
+    {
+        using var document = new HtmlParser().ParseDocument(html);
+        var identities = document.QuerySelectorAll("script").SelectMany(script =>
+            Regex.Matches(script.TextContent, @"\bvar\s+publishedfileid\s*=\s*['""]([0-9]+)['""]\s*;"))
+            .Select(match => match.Groups[1].Value).Distinct().ToArray();
+        if (identities.Length != 1 || identities[0] != id.ToString()) return null;
+        if (document.QuerySelector(".collectionChildren, .collectionHeader") is not null) return true;
+        var subscribe = document.QuerySelector("#SubscribeItemBtn")?.GetAttribute("onclick");
+        if (subscribe is null) return null;
+        var action = Regex.Match(subscribe, @"^\s*SubscribeItem\(\s*['""]([0-9]+)['""],\s*['""]([0-9]+)['""]\s*\);?\s*$");
+        return action.Success && action.Groups[1].Value == id.ToString() && action.Groups[2].Value == appId.ToString()
+            ? false : null;
     }
 
     private static string MatchFirst(Regex rx, string input)

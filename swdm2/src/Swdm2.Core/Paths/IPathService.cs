@@ -8,7 +8,7 @@ namespace Swdm2.Core.Paths;
 /// </summary>
 public interface IPathService
 {
-    /// <summary>根目录（绝对路径，无尾部分隔符）。便携=exe 同级；安装=%APPDATA%\SWDM。</summary>
+    /// <summary>根目录（绝对路径，无尾部分隔符）。flat 便携=exe 同级；Velopack ZIP=便携根、current 外；安装=%APPDATA%\SWDM。</summary>
     string Root { get; }
 
     /// <summary>模式（Portable / Installed），运行期不可变。</summary>

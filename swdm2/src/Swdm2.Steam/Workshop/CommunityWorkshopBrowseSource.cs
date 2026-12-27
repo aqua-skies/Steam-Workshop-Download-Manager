@@ -1,10 +1,11 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Net;
 using System.Text.RegularExpressions;
 using Swdm2.Core.Caching;
 using Swdm2.Core.Domain;
 using Swdm2.Core.Results;
 using Swdm2.Steam.Community;
+using Swdm2.Steam.Connectivity;
 using Swdm2.Steam.Resilience;
 using Swdm2.Steam.Web;
 
@@ -12,7 +13,7 @@ namespace Swdm2.Steam.Workshop;
 
 /// <summary>
 /// 社区 HTML 工坊浏览源（D9.2/t68;真实工坊条目）。
-/// GET https://steamcommunity.com/workshop/browse/?appid={appId}&amp;browsesort=totaluniquesubscribers&amp;p={page}
+/// GET https://steamcommunity.com/workshop/browse/?appid={appId}&amp;browsesort={sort}&amp;p={page}
 /// （匿名；本机实测 200+30 真实条目 id/标题/预览图）。
 ///
 /// **为什么不是 storesearch 载体**（t56 的 StoreSearchWorkshopBrowseSource):
@@ -25,6 +26,13 @@ namespace Swdm2.Steam.Workshop;
 /// 2. 节流桶=ThrottleBuckets.CommunityBrowse(t56 预留换桶点）
 /// 3. 熔断=ICircuitBreaker(RateLimited/Network 计入）
 /// 4. 缓存深拷贝出口（C5)
+///
+/// **排序参数化+诚实降级**（SN-1/SN-2）：
+/// SortKey→端点排序参数（Subscribers=totaluniquesubscribers=端点默认；
+/// UpdatedAt=mostrecent）；Title 无服务端排序键=保持端点默认序（不造假），
+/// 由 <see cref="LastSortDegraded"/> 诚实降级标注（同 StoreSearchWorkshopBrowseSource
+/// ApplySortAndPage 模式）；客户端重排=App 域 VM 职责，本源不服务端化 desc（C3）；
+/// numm 页大小参数保留原样（C4）。
 ///
 /// HTML 结构（2026-10 实测快照；混淆类名不稳定故用 href/img/alt 特征锚）：
 /// &lt;a href="https://steamcommunity.com/sharedfiles/filedetails/?id={id}" class="..."&gt;
@@ -44,21 +52,30 @@ public sealed class CommunityWorkshopBrowseSource : IWorkshopBrowseSource
     private readonly IHttpClientFactory _factory;
     private readonly IAsyncCache<string, WorkshopBrowsePage>? _cache;
     private readonly IThrottler? _throttler;
+    private readonly IConnectivityState? _connectivity;
     private readonly ICircuitBreaker? _breaker;
     private readonly TimeSpan _timeout;
     private readonly Func<string, string> _endpointOverride;
     private readonly TimeSpan _cacheTtl; // ⚠️[参数待重标定] 60s 起点
 
+    /// <summary>
+    /// 最近一次查询的排序是否被降级（诚实标注，非断言失败）：Title 无服务端排序键=
+    /// 保持端点默认序并置本标志（同 StoreSearchWorkshopBrowseSource 模式）；
+    /// Subscribers/UpdatedAt 有服务端排序参数=null。
+    /// </summary>
+    public WorkshopBrowseSortKey? LastSortDegraded { get; private set; }
+
     public CommunityWorkshopBrowseSource(IHttpClientFactory factory,
         IAsyncCache<string, WorkshopBrowsePage>? cache = null,
         IThrottler? throttler = null, ICircuitBreaker? breaker = null,
         TimeSpan? timeout = null, Func<string, string>? endpointOverride = null,
-        TimeSpan? cacheTtl = null)
+        TimeSpan? cacheTtl = null, IConnectivityState? connectivity = null)
     {
         ArgumentNullException.ThrowIfNull(factory);
         _factory = factory;
         _cache = cache;
         _throttler = throttler;
+        _connectivity = connectivity;
         _breaker = breaker;
         _timeout = timeout ?? TimeSpan.FromSeconds(20);
         _endpointOverride = endpointOverride ?? (_ => CommunityBrowseEndpoint);
@@ -69,9 +86,14 @@ public sealed class CommunityWorkshopBrowseSource : IWorkshopBrowseSource
         WorkshopBrowseQuery query, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(query);
-        if (string.IsNullOrWhiteSpace(query.SearchText))
+        if (!int.TryParse(query.SearchText, System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out var appValue) || appValue <= 0)
             return Task.FromResult(Result<IReadOnlyList<WorkshopBrowseEntry>, SteamError>
                 .Fail(SteamError.InvalidConfiguration));
+
+        if (_connectivity is not null && (!_connectivity.Current.TryGetValue(EndpointKind.Community, out var status)
+            || status.Reach is not (Reachability.Direct or Reachability.ViaProxy)))
+            return Task.FromResult(Result<IReadOnlyList<WorkshopBrowseEntry>, SteamError>.Fail(SteamError.Network));
 
         if (_cache is null)
             return ResiliencePipeline.ExecuteAsync(ThrottleBuckets.CommunityBrowse, _throttler, _breaker,
@@ -97,6 +119,32 @@ public sealed class CommunityWorkshopBrowseSource : IWorkshopBrowseSource
             .Ok((page ?? throw new WorkshopSourceException(SteamError.None)).Entries);
     }
 
+    /// <summary>
+    /// 查询→端点 URL 参数串（SN-1:SortKey→actualsort/sort/browsesort 映射纯函数；
+    /// internal static=同程序集测试可见）。三分量同值三传沿用 1.x 参数化先例
+    /// （legacy/swdm/core/steam_api.py:758-764）。
+    /// 映射表：Subscribers→totaluniquesubscribers（=端点默认）；UpdatedAt→mostrecent；
+    /// Title→无服务端排序键，保持端点默认 totaluniquesubscribers（端点序不造假，
+    /// 由调用方置 LastSortDegraded 诚实降级标注；客户端重排=App 域 VM 职责 C3）。
+    /// numm 页大小参数保留原样（C4）。
+    /// </summary>
+    internal static string BuildBrowseQueryString(WorkshopBrowseQuery query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        var sortParam = query.SortKey switch
+        {
+            WorkshopBrowseSortKey.UpdatedAt => "mostrecent",
+            // Subscribers=端点默认；Title=无服务端键→端点默认序+LastSortDegraded
+            _ => "totaluniquesubscribers",
+        };
+        return "appid=" + Uri.EscapeDataString((query.SearchText ?? string.Empty).Trim())
+            + "&browsesort=" + sortParam + "&sort=" + sortParam + "&actualsort=" + sortParam
+            + "&p=" + Math.Max(1, query.Page).ToString(CultureInfo.InvariantCulture)
+            + (query.PageSize > 0
+                ? "&numm=" + query.PageSize.ToString(CultureInfo.InvariantCulture)
+                : string.Empty);
+    }
+
     /// <summary>不经缓存/弹性的核心请求体（HTTP+HTML 解析）。</summary>
     private async Task<Result<IReadOnlyList<WorkshopBrowseEntry>, SteamError>> CoreFetchAsync(
         WorkshopBrowseQuery query, CancellationToken ct)
@@ -108,11 +156,12 @@ public sealed class CommunityWorkshopBrowseSource : IWorkshopBrowseSource
         using var client = clientResult.Value!;
         client.Timeout = _timeout;
 
+        // SN-1/SN-2:Title 无服务端排序键=保持端点默认序并诚实降级标注
+        // （LastSortDegraded；同 StoreSearchWorkshopBrowseSource ApplySortAndPage 模式）；
+        // Subscribers/UpdatedAt 经 BuildBrowseQueryString 映射为服务端排序参数
+        LastSortDegraded = query.SortKey == WorkshopBrowseSortKey.Title ? query.SortKey : null;
         // 搜索词=AppId（工坊浏览按游戏分类；文本搜索走 Steam 自身 query 参数）
-        var queryStr = "appid=" + Uri.EscapeDataString(query.SearchText!.Trim())
-            + "&browsesort=totaluniquesubscribers&sort=totaluniquesubscribers&actualsort=totaluniquesubscribers"
-            + "&p=" + Math.Max(1, query.Page)
-            + (query.PageSize > 0 ? "&numm=" + query.PageSize : "");
+        var queryStr = BuildBrowseQueryString(query);
         var builder = new UriBuilder(new Uri(_endpointOverride(CommunityBrowseEndpoint))) { Query = queryStr };
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -145,7 +194,7 @@ public sealed class CommunityWorkshopBrowseSource : IWorkshopBrowseSource
                 // AppId 来自查询词（SearchText=appid 字符串）
                 var appId = int.TryParse(query.SearchText, System.Globalization.NumberStyles.Integer,
                     System.Globalization.CultureInfo.InvariantCulture, out var appVal) && appVal > 0
-                    ? new AppId(appVal) : new AppId(0);
+                    ? new AppId(appVal) : throw new FormatException("Workshop browse requires a positive AppId.");
                 var entries = ParseEntries(html, appId);
                 return Result<IReadOnlyList<WorkshopBrowseEntry>, SteamError>.Ok(entries);
             }
@@ -183,7 +232,8 @@ public sealed class CommunityWorkshopBrowseSource : IWorkshopBrowseSource
                 Tags: Array.Empty<string>(),
                 Subscribers: null,           // 订阅数无稳定文本锚=诚实 null（详情页补）
                 UpdatedAt: null,
-                PreviewImageUrl: string.IsNullOrEmpty(item.PreviewUrl) ? null : item.PreviewUrl));
+                PreviewImageUrl: string.IsNullOrEmpty(item.PreviewUrl) ? null : item.PreviewUrl)
+                { PreviewSource = WorkshopPreviewSource.CommunityHtml });
         }
         return list;
     }

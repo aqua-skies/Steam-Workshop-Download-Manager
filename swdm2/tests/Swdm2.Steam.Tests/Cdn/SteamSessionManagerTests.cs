@@ -18,6 +18,36 @@ public sealed class SteamSessionManagerTests
 {
     private static SteamSessionLogin Anonymous() => new(null, null, null);
 
+    [Fact]
+    public void Anonymous_Protocol_LogOn_Does_Not_Submit_Account_Credentials()
+    {
+        var anonymousCalls = 0;
+        SteamUser.LogOnDetails? accountDetails = null;
+
+        SteamKitSessionManager.SubmitLogOn(Anonymous(),
+            () => anonymousCalls++, details => accountDetails = details);
+
+        Assert.Equal(1, anonymousCalls);
+        Assert.Null(accountDetails);
+    }
+
+    [Fact]
+    public void Account_Protocol_LogOn_Preserves_Credentials_And_Guard_Code()
+    {
+        var anonymousCalls = 0;
+        SteamUser.LogOnDetails? accountDetails = null;
+
+        SteamKitSessionManager.SubmitLogOn(new SteamSessionLogin("test-user", "test-password", "TEST1"),
+            () => anonymousCalls++, details => accountDetails = details);
+
+        Assert.Equal(0, anonymousCalls);
+        Assert.NotNull(accountDetails);
+        Assert.Equal("test-user", accountDetails.Username);
+        Assert.Equal("test-password", accountDetails.Password);
+        Assert.Equal("TEST1", accountDetails.AuthCode);
+        Assert.Equal("TEST1", accountDetails.TwoFactorCode);
+    }
+
     /// <summary>验收判据：匿名会话建立（Current 快照+IsAnonymous)。</summary>
     [Fact]
     public async Task Anonymous_Login_Establishes_Session()
@@ -52,6 +82,7 @@ public sealed class SteamSessionManagerTests
 
         Assert.False(result.IsOk);
         Assert.Equal(SteamError.AuthRequired, result.Error);
+        Assert.Equal(rejected, mgr.LastLogOnResult);
     }
 
     /// <summary>验收判据：Steam Guard 回调链路——首次 AccountLogonDenied→prompter 收码→带码重试成功。</summary>

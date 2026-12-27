@@ -34,23 +34,18 @@ public sealed class BrowseItemActionsDesktopTests
         {
             var window = Retry.WhileNull(
                 () => automation.GetDesktop()
-                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell"))?.AsWindow(),
+                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell").And(cf.ByProcessId(app.ProcessId)))?.AsWindow(),
                 TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.2)).Result;
             Assert.NotNull(window);
             window!.Focus();
 
-            // 导航到浏览页（InvokePattern=命令链口径）
-            var navBrowse = Retry.WhileNull(
-                () => UiTestHelpers.VisibleElement(window!, "MainShell_Nav_BrowseButton"),
-                TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
-            Assert.NotNull(navBrowse);
-            navBrowse!.AsButton().Invoke();
+            // 导航到浏览页（InvokePattern=命令链口径；M-IA5 T3 后=主旅程链
+            // 球体默认卡→GameSelect 确认→GameHub 工坊分区，
+            // UiTestHelpers.NavigateToWorkshopBrowse）
+            var detailBtn = UiTestHelpers.NavigateToWorkshopBrowse(window);
 
             Console.WriteLine("DIAG d9chain: navBrowse, win children=" + (window!.FindAllDescendants().Length));
             // 实物钮在位（详情+下载）;真源模式下条目异步到达=等一拍
-            var detailBtn = Retry.WhileNull(
-                () => UiTestHelpers.VisibleElement(window!, "WorkshopBrowsePage_Item_DetailButton"),
-                TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
             // D9.2/t68 真源接入后：沙箱网络不可达=条目空（诚实错误态非死钮）
             // → ENV-DOWNGRADE 记录+跳过链路断言（真源旅程由
             // BrowseRealSourceJourneyTests 覆盖）
@@ -83,12 +78,9 @@ public sealed class BrowseItemActionsDesktopTests
             Assert.True(sampleBanner is null || !sampleBanner.IsAvailable,
                 "示例横幅应在真实 id 接线后隐藏");
 
-            // 【下载链】回浏览页点「下载」→下载页出现任务行
-            navBrowse = Retry.WhileNull(
-                () => UiTestHelpers.VisibleElement(window!, "MainShell_Nav_BrowseButton"),
-                TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(0.2)).Result;
-            Assert.NotNull(navBrowse);
-            navBrowse!.AsButton().Invoke();
+            // 【下载链】回浏览页点「下载」→下载页出现任务行（M-IA5 T3 主旅程链；
+            // helper 返回详情钮=链路就绪，下载钮按原口径重定位）
+            Assert.NotNull(UiTestHelpers.NavigateToWorkshopBrowse(window));
             downloadBtn = Retry.WhileNull(
                 () => UiTestHelpers.VisibleElement(window!, "WorkshopBrowsePage_Item_DownloadButton"),
                 TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
@@ -123,16 +115,14 @@ public sealed class BrowseItemActionsDesktopTests
         {
             var window = Retry.WhileNull(
                 () => automation.GetDesktop()
-                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell"))?.AsWindow(),
+                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell").And(cf.ByProcessId(app.ProcessId)))?.AsWindow(),
                 TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.2)).Result;
             Assert.NotNull(window);
             window!.Focus();
 
-            var navBrowse = Retry.WhileNull(
-                () => UiTestHelpers.VisibleElement(window!, "MainShell_Nav_BrowseButton"),
-                TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
-            Assert.NotNull(navBrowse);
-            navBrowse!.AsButton().Invoke();
+            // M-IA5 T3：顶栏 Browse 常驻钮已移除=球体默认卡→GameSelect→GameHub
+            // 工坊分区主旅程链（UiTestHelpers.NavigateToWorkshopBrowse）
+            UiTestHelpers.NavigateToWorkshopBrowse(window);
 
             // 顶栏：当前游戏标签+切换钮（未绑定时默认文案也在位）
             var gameLabel = Retry.WhileNull(

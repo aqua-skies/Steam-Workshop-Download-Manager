@@ -3,7 +3,10 @@ using System.IO;
 using System.Linq;
 using System.Windows;
 using System.Windows.Markup;
+using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Media;
+using Swdm2.App.Ui.Themes;
 using Xunit;
 // [WpfFact] only (SP-2: xunit.core↔xunit.v3.core [Fact] ambiguity — new tests use WpfFact)
 
@@ -22,8 +25,7 @@ namespace Swdm2.UiTests.Tests.Themes;
 /// </summary>
 public sealed class ThemeResourceDictionaryTests
 {
-    private static readonly string AppRoot = Path.GetFullPath(Path.Combine(
-        AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "Swdm2.App"));
+    private static readonly string AppRoot = TestProjectPaths.AppSource;
 
     private static readonly string ThemesRoot = Path.Combine(AppRoot, "Ui", "Themes");
 
@@ -31,12 +33,185 @@ public sealed class ThemeResourceDictionaryTests
     {
         var path = Path.Combine(ThemesRoot, name);
         Assert.True(File.Exists(path), $"theme dictionary missing: {path}");
-        var text = File.ReadAllText(path);
-        return (ResourceDictionary)XamlReader.Parse(text);
+        return new ResourceDictionary
+        {
+            Source = new Uri($"pack://application:,,,/Swdm2.App;component/Ui/Themes/{name}", UriKind.Absolute)
+        };
     }
 
     private static IEnumerable<string> KeyNames(ResourceDictionary d)
         => d.Keys.Cast<string>().OrderBy(k => k);
+
+    [WpfFact]
+    public void Warning_Text_Remains_Readable_On_The_Actual_Card_In_Both_Themes()
+    {
+        foreach (var theme in new[] { "Light.xaml", "Dark.xaml" })
+        {
+            var resources = LoadXaml(theme);
+            var foreground = Assert.IsType<SolidColorBrush>(resources["swdm-Warning500Brush"]);
+            var background = Assert.IsType<SolidColorBrush>(resources["swdm-SurfaceCardBrush"]);
+            Assert.True(Contrast(foreground.Color, background.Color) >= 4.5,
+                $"Warning text on {theme} must meet normal-text contrast.");
+        }
+    }
+
+    [WpfFact]
+    public void Apply_RoundTrip_Preserves_Control_Dictionary_Styles_And_Dynamic_Template_Brushes()
+    {
+        var app = Application.Current ?? new Application();
+        var original = app.Resources;
+        var shutdownMode = app.ShutdownMode;
+        Window? host = null;
+        try
+        {
+            app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            app.Resources = new ResourceDictionary();
+            ResourceDictionary Pack(string name) => new()
+            {
+                Source = new Uri($"pack://application:,,,/Swdm2.App;component/Ui/Themes/{name}", UriKind.Absolute)
+            };
+            var common = Pack("Common.xaml");
+            var controls = Pack("Controls.xaml");
+            var accent = Pack("Accent.xaml");
+            app.Resources.MergedDictionaries.Add(common);
+            app.Resources.MergedDictionaries.Add(controls);
+            app.Resources.MergedDictionaries.Add(accent);
+            app.Resources.MergedDictionaries.Add(Pack("Light.xaml"));
+            var buttonStyle = (Style)app.FindResource("swdm-ButtonStyle");
+            var inputStyle = (Style)app.FindResource("swdm-InputStyle");
+            var root = new StackPanel();
+            var button = new Button { Content = "切换主题" };
+            var input = new TextBox { Text = "主题输入" };
+            button.SetResourceReference(FrameworkElement.StyleProperty, "swdm-ButtonStyle");
+            input.SetResourceReference(FrameworkElement.StyleProperty, "swdm-InputStyle");
+            root.Children.Add(button);
+            root.Children.Add(input);
+            host = new Window { Content = root };
+            root.Measure(new Size(400, 120));
+            root.Arrange(new Rect(0, 0, 400, 120));
+            button.ApplyTemplate();
+            input.ApplyTemplate();
+            var buttonTemplate = button.Template;
+            var inputTemplate = input.Template;
+            Assert.NotNull(buttonTemplate);
+            Assert.NotNull(inputTemplate);
+            var service = new ThemeService();
+            foreach (var theme in new[] { SwdmTheme.Light, SwdmTheme.Dark, SwdmTheme.Light })
+            {
+                service.Apply(theme);
+                root.UpdateLayout();
+                Assert.Contains(common, app.Resources.MergedDictionaries);
+                Assert.Contains(controls, app.Resources.MergedDictionaries);
+                Assert.Contains(accent, app.Resources.MergedDictionaries);
+                Assert.Same(buttonStyle, app.FindResource("swdm-ButtonStyle"));
+                Assert.Same(inputStyle, app.FindResource("swdm-InputStyle"));
+                Assert.Same(buttonStyle, button.Style);
+                Assert.Same(inputStyle, input.Style);
+                Assert.Same(buttonTemplate, button.Template);
+                Assert.Same(inputTemplate, input.Template);
+                var buttonChrome = Assert.IsType<Border>(buttonTemplate.FindName("Chrome", button));
+                var inputChrome = Assert.IsType<Border>(inputTemplate.FindName("Chrome", input));
+                Assert.Equal(((SolidColorBrush)app.FindResource("swdm-TextPrimaryBrush")).Color,
+                    Assert.IsAssignableFrom<SolidColorBrush>(button.Foreground).Color);
+                Assert.Equal(((SolidColorBrush)app.FindResource("swdm-SurfaceRaisedBrush")).Color,
+                    Assert.IsAssignableFrom<SolidColorBrush>(buttonChrome.Background).Color);
+                Assert.Equal(((SolidColorBrush)app.FindResource("swdm-SurfaceInputBrush")).Color,
+                    Assert.IsAssignableFrom<SolidColorBrush>(inputChrome.Background).Color);
+                Assert.NotNull(inputTemplate.FindName("PART_ContentHost", input));
+                button.IsEnabled = false;
+                Assert.Equal(((SolidColorBrush)app.FindResource("swdm-SurfaceCardBrush")).Color,
+                    Assert.IsAssignableFrom<SolidColorBrush>(buttonChrome.Background).Color);
+                button.IsEnabled = true;
+                Assert.Single(app.Resources.MergedDictionaries.Where(d => d.Source is not null
+                    && (d.Source.OriginalString.EndsWith("/Light.xaml", StringComparison.OrdinalIgnoreCase)
+                        || d.Source.OriginalString.EndsWith("/Dark.xaml", StringComparison.OrdinalIgnoreCase))));
+            }
+        }
+        finally
+        {
+            host?.Close();
+            app.Resources = original;
+            app.ShutdownMode = shutdownMode;
+        }
+    }
+
+    [WpfFact]
+    public void Opt_In_Control_Styles_Load_In_Both_Themes_With_Input_And_Disabled_Button_Templates()
+    {
+        foreach (var theme in new[] { "Light.xaml", "Dark.xaml" })
+        {
+            var root = new StackPanel();
+            root.Resources.MergedDictionaries.Add(LoadXaml("Common.xaml"));
+            root.Resources.MergedDictionaries.Add(LoadXaml("Controls.xaml"));
+            root.Resources.MergedDictionaries.Add(LoadXaml(theme));
+            var button = new Button { Content = "检查更新", Style = (Style)root.FindResource("swdm-ButtonStyle") };
+            var input = new TextBox { Text = "游戏名称", Style = (Style)root.FindResource("swdm-InputStyle") };
+            root.Children.Add(button);
+            root.Children.Add(input);
+            root.Measure(new Size(400, 120));
+            root.Arrange(new Rect(0, 0, 400, 120));
+            button.ApplyTemplate();
+            input.ApplyTemplate();
+            var buttonTemplate = Assert.IsType<ControlTemplate>(button.Template);
+            var inputTemplate = Assert.IsType<ControlTemplate>(input.Template);
+            Assert.NotNull(buttonTemplate.FindName("Chrome", button));
+            Assert.NotNull(inputTemplate.FindName("PART_ContentHost", input));
+            Assert.Equal(((SolidColorBrush)root.FindResource("swdm-TextPrimaryBrush")).Color,
+                Assert.IsAssignableFrom<SolidColorBrush>(button.Foreground).Color);
+            Assert.NotNull(button.FocusVisualStyle);
+            button.IsEnabled = false;
+            var chrome = Assert.IsType<Border>(buttonTemplate.FindName("Chrome", button));
+            Assert.Equal(((SolidColorBrush)root.FindResource("swdm-SurfaceCardBrush")).Color,
+                Assert.IsAssignableFrom<SolidColorBrush>(chrome.Background).Color);
+        }
+    }
+
+    [WpfFact]
+    public void Disabled_Button_Glyph_Overrides_Local_OnAccent_Foreground()
+    {
+        foreach (var theme in new[] { "Light.xaml", "Dark.xaml" })
+        foreach (var content in new[] { "应用并重启", "_应用并重启" })
+        {
+            var root = new StackPanel();
+            root.Resources.MergedDictionaries.Add(LoadXaml("Common.xaml"));
+            root.Resources.MergedDictionaries.Add(LoadXaml("Controls.xaml"));
+            root.Resources.MergedDictionaries.Add(LoadXaml(theme));
+            var button = new Button
+            {
+                Content = content,
+                Style = (Style)root.FindResource("swdm-ButtonStyle"),
+                Foreground = (Brush)root.FindResource("swdm-TextOnAccentBrush")
+            };
+            root.Children.Add(button);
+            root.Measure(new Size(400, 100));
+            root.Arrange(new Rect(0, 0, 400, 100));
+            root.UpdateLayout();
+            var presenter = Assert.IsType<ContentPresenter>(button.Template.FindName("Label", button));
+            var glyphs = DescendantGlyphs(presenter).ToList();
+            Assert.NotEmpty(glyphs);
+            Assert.All(glyphs, glyph => Assert.Equal(
+                ((SolidColorBrush)root.FindResource("swdm-TextOnAccentBrush")).Color,
+                Assert.IsAssignableFrom<SolidColorBrush>(TextElement.GetForeground(glyph)).Color));
+            button.IsEnabled = false;
+            root.UpdateLayout();
+            Assert.All(glyphs, glyph => Assert.Equal(
+                ((SolidColorBrush)root.FindResource("swdm-TextSecondaryBrush")).Color,
+                Assert.IsAssignableFrom<SolidColorBrush>(TextElement.GetForeground(glyph)).Color));
+            Assert.Equal(1d, button.Opacity);
+            Assert.Equal(((SolidColorBrush)root.FindResource("swdm-TextOnAccentBrush")).Color,
+                Assert.IsAssignableFrom<SolidColorBrush>(button.Foreground).Color);
+        }
+    }
+
+    private static IEnumerable<DependencyObject> DescendantGlyphs(DependencyObject root)
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+        {
+            var child = VisualTreeHelper.GetChild(root, index);
+            if (child is AccessText or TextBlock) yield return child;
+            foreach (var glyph in DescendantGlyphs(child)) yield return glyph;
+        }
+    }
 
     [WpfFact]
     public void Light_And_Dark_Have_Identical_Key_Sets()
@@ -49,7 +224,7 @@ public sealed class ThemeResourceDictionaryTests
     [WpfFact]
     public void All_Keys_Have_Swdm_Prefix()
     {
-        foreach (var name in new[] { "Light.xaml", "Dark.xaml", "Accent.xaml", "Common.xaml" })
+        foreach (var name in new[] { "Light.xaml", "Dark.xaml", "Accent.xaml", "Common.xaml", "Controls.xaml" })
         {
             var dict = LoadXaml(name);
             Assert.All(dict.Keys.Cast<string>(),
@@ -104,24 +279,48 @@ public sealed class ThemeResourceDictionaryTests
     }
 
     [WpfFact]
-    public void Token_Values_Match_Spec_Dark_Palette()
+    public void Console_Palettes_Use_Blue_Accent_And_Keep_Reading_Text_Opaque()
     {
-        // t2 §1.2 暗色表行号级抽检（spec 数值 = 单一事实源）
-        // v1.4 配色A「薄荷夜」全表重染（math_computation 实算回执 2026-10-03）
         var dark = LoadXaml("Dark.xaml");
-        Assert.Equal(Color.FromRgb(0x0D, 0x15, 0x11), (Color)dark["swdm-SurfaceCanvasColor"]);
-        Assert.Equal(Color.FromRgb(0x14, 0x20, 0x1A), (Color)dark["swdm-SurfaceCardColor"]);
-        Assert.Equal(Color.FromRgb(0xE8, 0xF5, 0xEE), (Color)dark["swdm-TextPrimaryColor"]);
-        // v1.4:accent.500=品牌薄荷真色（配深字 text.on_accent=8.14 ✓;白字 1.88 ✗）
-        Assert.Equal(Color.FromRgb(0x3E, 0xD5, 0x98), (Color)dark["swdm-Accent500Color"]);
-        // v1.4:亮底深字糖果风（Refero Rainbow 同族）
-        Assert.Equal(Color.FromRgb(0x07, 0x2B, 0x1D), (Color)dark["swdm-TextOnAccentColor"]);
-
         var light = LoadXaml("Light.xaml");
-        Assert.Equal(Color.FromRgb(0xF6, 0xFB, 0xF7), (Color)light["swdm-SurfaceCanvasColor"]);
-        Assert.Equal(Colors.White, (Color)light["swdm-SurfaceCardColor"]);
-        Assert.Equal(Color.FromRgb(0x3E, 0xD5, 0x98), (Color)light["swdm-Accent500Color"]);
-        Assert.Equal(Color.FromRgb(0x05, 0x2E, 0x1F), (Color)light["swdm-TextOnAccentColor"]);
+        // New user direction supersedes the former mint palette. Verify material semantics as well as anchors.
+        Assert.Equal(Color.FromRgb(0x06, 0x0B, 0x16), (Color)dark["swdm-SurfaceCanvasColor"]);
+        Assert.Equal(Color.FromRgb(0x5B, 0xD7, 0xFF), (Color)dark["swdm-Accent500Color"]);
+        Assert.Equal(dark["swdm-Accent500Color"], light["swdm-Accent500Color"]);
+        var lightCanvas = (Color)light["swdm-SurfaceCanvasColor"];
+        Assert.True(lightCanvas.B > lightCanvas.R && lightCanvas.R > 220);
+        foreach (var palette in new[] { dark, light })
+        {
+            Assert.InRange(((Color)palette["swdm-GlassPanelColor"]).A, (byte)1, (byte)254);
+            Assert.InRange(((Color)palette["swdm-GlassReadingColor"]).A, (byte)235, byte.MaxValue);
+            foreach (var role in new[] { "TextPrimary", "TextSecondary", "TextTertiary", "TextOnAccent" })
+                Assert.Equal(byte.MaxValue, ((Color)palette[$"swdm-{role}Color"]).A);
+            var front = (SolidColorBrush)palette["swdm-SphereFrontLineBrush"];
+            var back = (SolidColorBrush)palette["swdm-SphereBackLineBrush"];
+            Assert.True(front.Color.A > back.Color.A && back.Color.A > 0);
+            var edge = Assert.IsType<LinearGradientBrush>(palette["swdm-GlassEdgeBrush"]);
+            Assert.True(edge.GradientStops.Count >= 2);
+            Assert.NotEqual(edge.GradientStops[0].Color, edge.GradientStops[^1].Color);
+        }
+    }
+
+    [WpfFact]
+    public void Glass_Reading_Contrast_Is_Measured_After_Compositing_On_The_Scene()
+    {
+        foreach (var name in new[] { "Dark.xaml", "Light.xaml" })
+        {
+            var palette = LoadXaml(name);
+            var canvas = (Color)palette["swdm-SurfaceCanvasColor"];
+            var glow = Assert.IsType<RadialGradientBrush>(palette["swdm-SceneGlowBrush"]);
+            foreach (var scene in new[] { canvas, Composite(glow.GradientStops[0].Color, canvas) })
+            foreach (var material in new[] { "GlassPanel", "GlassReading", "SurfaceRaised", "SurfaceInput" })
+            {
+                var background = Composite((Color)palette[$"swdm-{material}Color"], scene);
+                foreach (var text in new[] { "TextPrimary", "TextSecondary" })
+                    Assert.True(Contrast((Color)palette[$"swdm-{text}Color"], background) >= 4.5,
+                        $"{name}: {text} on composited {material}");
+            }
+        }
     }
 
     [WpfFact]
@@ -158,6 +357,13 @@ public sealed class ThemeResourceDictionaryTests
         merged.MergedDictionaries.Add(accentA);
         merged.MergedDictionaries.Add(accentB); // 后者胜
         Assert.Equal(Color.FromRgb(0x11, 0x22, 0x33), (Color)merged["swdm-NeutralShadowColor"]);
+    }
+
+    internal static Color Composite(Color foreground, Color background)
+    {
+        var alpha = foreground.A / 255d;
+        byte Channel(byte front, byte back) => (byte)Math.Round(front * alpha + back * (1 - alpha));
+        return Color.FromRgb(Channel(foreground.R, background.R), Channel(foreground.G, background.G), Channel(foreground.B, background.B));
     }
 
     /// <summary>WCAG 相对亮度对比比（t2 §1.5 纯逻辑计算函数）。</summary>

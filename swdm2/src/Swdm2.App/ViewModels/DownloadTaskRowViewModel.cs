@@ -1,10 +1,13 @@
+﻿using System.Linq;
+using System.Text.RegularExpressions;
+using Swdm2.Core.Logging;
 using System.Windows;
 using System.Windows.Input;
+using Swdm2.App.Logging;
 using Swdm2.Core.Domain;
 using Swdm2.Downloads.Events;
 using Swdm2.Downloads.Providers;
 using Swdm2.Downloads.Queue;
-using Swdm2.App.Views;
 
 namespace Swdm2.App.ViewModels;
 
@@ -17,6 +20,9 @@ namespace Swdm2.App.ViewModels;
 /// </summary>
 public sealed class DownloadTaskRowViewModel : ViewModelBase
 {
+    private readonly Action<string> _copyText;
+    private string _copyErrorStatus = string.Empty;
+    private static readonly RegexRedactionPolicy Redaction = new();
     private readonly IDownloadProvider _provider;
     private readonly DownloadScheduler _scheduler;
     private DownloadState? _state;
@@ -27,12 +33,25 @@ public sealed class DownloadTaskRowViewModel : ViewModelBase
     private string _sizeText = "N/A";
     private string _queueText = "—";
     private bool _notifiedComplete;
+    private double? _progressFraction;
+
+    public double? ProgressFraction => _progressFraction;
+    public DownloadState? ProgressState => _state;
+    public string ProgressText => _state == DownloadState.Completed ? "已完成"
+        : _progressFraction is >= 1 ? "传输 100% · 等待校验与发布"
+        : _progressFraction is { } value ? $"{Math.Floor(value * 100):0}%"
+        : "总量未知";
 
     public DownloadTaskId Id { get; }
     public string FileName { get; }
     public string DestinationDirectory { get; }
     /// <summary>游戏 AppId（类别树=游戏→目录数据源）。</summary>
     public AppId AppId { get; }
+
+    /// <summary>游戏名副标题（M-IA5 §1.1：App 域展示派生量，GameAliasTable 解析口径同
+    /// RebuildCategories @DownloadsPageViewModel.cs:119-120，fallback $"AppId {id}"；
+    /// 断言锚点 Downloads_TaskList_Item_GameName）。</summary>
+    public string GameNameText { get; }
 
     /// <summary>状态文本（断言锚点 DownloadsPage_TaskList_Item_StateText）。</summary>
     public string StateText
@@ -72,7 +91,7 @@ public sealed class DownloadTaskRowViewModel : ViewModelBase
         set => SetProperty(ref _queueText, value);
     }
 
-    /// <summary>本行是否已推过完成弹窗（去重，终态只弹一次）。</summary>
+    /// <summary>本行是否已记录完成通知（去重；完成不自动打开窗口）。</summary>
     public bool NotifiedComplete
     {
         get => _notifiedComplete;
@@ -86,6 +105,18 @@ public sealed class DownloadTaskRowViewModel : ViewModelBase
     public bool CanRetry => _state == DownloadState.Failed;
     public bool CanCancel => _state is DownloadState.Queued or DownloadState.Preparing
         or DownloadState.Downloading or DownloadState.Paused;
+    public bool IsCompleted => _state == DownloadState.Completed;
+    public Visibility CompletionVisibility => IsCompleted ? Visibility.Visible : Visibility.Collapsed;
+
+    public bool CanCopyError => _state == DownloadState.Failed;
+    public Visibility ErrorActionsVisibility => CanCopyError ? Visibility.Visible : Visibility.Collapsed;
+    public string CopyErrorStatus
+    {
+        get => _copyErrorStatus;
+        private set => SetProperty(ref _copyErrorStatus, value);
+    }
+    public string ErrorAdvice => AdviceFor(StateText);
+    public ICommand CopyErrorCommand { get; }
 
     public ICommand PauseCommand { get; }
     public ICommand ResumeCommand { get; }
@@ -94,27 +125,70 @@ public sealed class DownloadTaskRowViewModel : ViewModelBase
 
     #endregion
 
-    public DownloadTaskRowViewModel(DownloadTask task, IDownloadProvider provider, DownloadScheduler scheduler)
+    public DownloadTaskRowViewModel(DownloadTask task, IDownloadProvider provider, DownloadScheduler scheduler, Action<string>? copyText = null)
     {
         ArgumentNullException.ThrowIfNull(task);
         _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         _scheduler = scheduler ?? throw new ArgumentNullException(nameof(scheduler));
+        _copyText = copyText ?? (text => Clipboard.SetText(text));
+        CopyErrorCommand = new RelayCommand(CopyError, () => CanCopyError);
         Id = task.Id;
         FileName = task.Item.Title;
         DestinationDirectory = task.DestinationDirectory;
         AppId = task.AppId;
+        // 游戏名副标题：与 DownloadsPageViewModel.RebuildCategories:119-120 同源同口径
+        // （已知别名优先，未知 AppId 兜底；行 VM 属 App 域展示派生量，core/downloads 契约零改）
+        GameNameText = GameAliasTable.KnownGames.FirstOrDefault(g => g.Id == task.AppId)?.Name
+            ?? $"AppId {task.AppId.Value}";
 
         PauseCommand = new RelayCommand(() => FireAndForget(() => provider.PauseAsync(Id)), () => CanPause);
-        // Resume 下游=scheduler 的 Paused→Downloading 再执行器（D3.6/D4 接入点，arch-20 域）。
-        // 转移表 Paused→Downloading 需要再执行 API，当前下游未提供 ⇒ 本骨架命令体如实降级提示
-        // （按钮+启用态已按状态机绑定就位，t28 真旅程前下游补齐即点亮，不改 UI 契约）。
+        // Resume 下游=scheduler.ResumeAsync（Paused→Downloading 再执行；下游已在 DownloadScheduler.cs:78）。
         ResumeCommand = new RelayCommand(OnResume, () => CanResume);
         RetryCommand = new RelayCommand(() => FireAndForget(async () => await scheduler.RetryAsync(Id)), () => CanRetry);
         CancelCommand = new RelayCommand(() => FireAndForget(() => provider.CancelAsync(Id)), () => CanCancel);
     }
 
+    private void CopyError()
+    {
+        if (!CanCopyError) return;
+        try
+        {
+            _copyText(SafeCopyText($"任务：{FileName}\n游戏：{GameNameText} (AppId {AppId.Value})\n错误：{StateText}\n建议：{ErrorAdvice}"));
+            CopyErrorStatus = "错误已复制";
+        }
+        catch (Exception)
+        {
+            // Clipboard may be locked by another app; keep the original provider error intact.
+            CopyErrorStatus = "复制失败，请稍后重试";
+        }
+    }
+
+    private static string AdviceFor(string error)
+    {
+        // Only explicit error identifiers justify a specific recommendation.
+        if (Regex.IsMatch(error, @"\b(UnauthorizedAccessException|AccessDenied)\b", RegexOptions.IgnoreCase))
+            return "请检查目标目录的写入权限后重试。";
+        if (Regex.IsMatch(error, @"\bDiskSpace\b", RegexOptions.IgnoreCase))
+            return "请检查目标磁盘可用空间后重试。";
+        if (Regex.IsMatch(error, @"\b(TimeoutException|HttpRequestException|SocketException)\b", RegexOptions.IgnoreCase))
+            return "请检查网络连接，稍后重试。";
+        if (Regex.IsMatch(error, @"\bInvalidChecksum\b", RegexOptions.IgnoreCase))
+            return "校验失败，请重试下载。";
+        return "无法确定具体原因；请保留错误信息并重试，持续失败时提供此信息排查。";
+    }
+
+    private static string SafeCopyText(string text)
+    {
+        // Reuse the existing credential policy; additionally omit complete URLs and header values.
+        text = Regex.Replace(text, @"https?://[^\s<>""']+", "[链接已隐藏]", RegexOptions.IgnoreCase);
+        text = Regex.Replace(text, @"(?im)\b(authorization|proxy-authorization|cookie|set-cookie|x-[\w-]+)[""']?\s*[:=：][^\r\n]*", "$1: ***");
+        text = Regex.Replace(text, @"(?i)\+login\s+[^\r\n]*", "+login [已隐藏参数]");
+        text = Regex.Replace(text, @"(?i)\b(account(?:name)?|session(?:id)?|guard[_-]?code)\s*[:=：]\s*[^\s;,]+", "$1=***");
+        return Redaction.Redact(text);
+    }
+
     private void OnResume()
-        => StateText = "已暂停：恢复功能待下游接入（scheduler ResumeAsync，D3.6/D4）";
+        => FireAndForget(async () => await _scheduler.ResumeAsync(Id));
 
     /// <summary>应用总线快照（UI 线程调用；事件字段 → 断言文本）。</summary>
     public void Apply(ProgressSnapshot snapshot)
@@ -122,21 +196,38 @@ public sealed class DownloadTaskRowViewModel : ViewModelBase
         ArgumentNullException.ThrowIfNull(snapshot);
         if (snapshot.State is not null)
         {
+            var wasCompleted = IsCompleted;
+            if (_state != snapshot.State) CopyErrorStatus = string.Empty;
             _state = snapshot.State;
-            StateText = MapState(snapshot.State.Value)
-                + (string.IsNullOrWhiteSpace(snapshot.Message) ? string.Empty : $"：{snapshot.Message}");
+            if (wasCompleted != IsCompleted)
+            {
+                RaisePropertyChanged(nameof(IsCompleted));
+                RaisePropertyChanged(nameof(CompletionVisibility));
+            }
+            var stateLabel = MapState(snapshot.State.Value);
+            StateText = stateLabel
+                + (string.IsNullOrWhiteSpace(snapshot.Message) || snapshot.Message == stateLabel
+                    ? string.Empty : $"：{snapshot.Message}");
         }
         else if (!string.IsNullOrWhiteSpace(snapshot.Message))
         {
             StateText = snapshot.Message;
         }
 
+        RaisePropertyChanged(nameof(CanCopyError));
+        RaisePropertyChanged(nameof(ErrorActionsVisibility));
+        RaisePropertyChanged(nameof(ErrorAdvice));
         SpeedText = HumanSpeed(snapshot.SpeedBytesPerSec);
-        EtaText = HumanEta(snapshot.Eta);
+        EtaText = snapshot.BytesReceivedKnown ? HumanEta(snapshot.Eta) : "N/A";
         SegmentsText = snapshot.Segments is null ? "N/A" : string.Join("/", snapshot.Segments);
-        SizeText = snapshot.TotalBytes is null
+        SizeText = !snapshot.BytesReceivedKnown ? "不可确认" : snapshot.TotalBytes is null
             ? HumanBytes(snapshot.BytesReceived)
             : $"{HumanBytes(snapshot.BytesReceived)} / {HumanBytes(snapshot.TotalBytes.Value)}";
+        _progressFraction = snapshot.BytesReceivedKnown && snapshot.TotalBytes is > 0
+            ? Math.Clamp((double)snapshot.BytesReceived / snapshot.TotalBytes.Value, 0, 1) : null;
+        RaisePropertyChanged(nameof(ProgressFraction));
+        RaisePropertyChanged(nameof(ProgressState));
+        RaisePropertyChanged(nameof(ProgressText));
 
         // 启用态刷新（CommandManager.RequerySuggested 联动按钮 IsEnabled）
         CommandManager.InvalidateRequerySuggested();
@@ -183,10 +274,10 @@ public sealed class DownloadTaskRowViewModel : ViewModelBase
         {
             await action().ConfigureAwait(false);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            // 行级动作失败经总线状态回显（provider 报 Failed）；这里不吞诊断，仅防 UI 崩。
-            // 皮肤期（D5）会接错误条 Hint 四档语义。
+            SwdmLogging.Warning(ex, "DownloadRowAction");
+            // State remains the provider/bus's responsibility; this boundary adds diagnostics only.
         }
     }
 

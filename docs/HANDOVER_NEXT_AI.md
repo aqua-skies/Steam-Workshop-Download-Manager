@@ -1,8 +1,32 @@
+> **2026-12-12 当前权威状态：2.1未签收、未正式发布，关机门未完成。下方2026-10-08内容全部为历史交接，不作为当前运行或发布结论。**
+
+当前产品目录为仓库下 `swdm2/`。Dec07旧快照摘要 `34112E9DEA9BCFF9387BF03D897BC55130A15B6D36004D89C5026186D4BD58C2`，构建 `LeaderDec07Final`；源码版号/本地候选2.1.0不等于正式版本已发布。
+
+权威入口：`swdm2/docs/completion_2.1.md`、`swdm2/docs/remaining_product_gates_nov24.md`，范围来源为 `swdm2/docs/plan_2.1/DEV_PLAN_2.1.md`，新设计处置见 `swdm2/docs/parameter_and_design_disposition_2.1.md`。Dec07旧快照应用 `swdm2/src/Swdm2.App/bin/LeaderDec07Final/Swdm2.App.exe`；测试驱动位于各 `swdm2/tests/*TestsDriver/bin/LeaderDec07Final/`。桌面UI正在占用时不得并行启动或干扰输入。
+
+原始证据在 `swdm2/artifacts/leader-dec07-final-status.json` 及其Results引用的逐轮日志/exit。四驱动严格构建/自检均0；Steam/Core/Downloads两轮分别各600/148/223通过，fail/skip/inconclusive均0。UI首轮559/0/0/0、退出0；第二轮556/3/0/0、退出1；聚合退出1、finished-with-failures。三失败是E2E完成详情NotNull（外层Assert.Empty）、Feature.Row_Speed_Eta完成详情NotNull、SettingsSaveBehaviorTests.Only_Changed有效代理探测Expected 2 / Actual 1；不能称两轮全绿。
+
+Logo已补返回主页Command、可访问名称及ToolTip；Dec07摘要、二进制和候选不覆盖本次源码。12/12定向冻结：`artifacts/leader-dec12-targeted-status.json`摘要 `14D33A5EE61159C5D2BB0DA9D2E59A6710706557878DFAC628DFABD221DC9284`。Config/Settings已修复，`leader-dec12-settings-result.json`保留3份source hash及RED/GREEN证据；9设置用例×21轮＋15存储用例×6轮＝279次执行（非279独立用例），均0fail/skip/inconclusive。Release严格构建0警告0错误；Shutdown全族两轮各18/0/0/0；Completion VM命令前缀16/0/0/0，不代替物理点击。当前摘要尚无四驱动完整两轮回归或新包，旧候选不覆盖。 桌面此前自动审批拒绝保留为历史，用户已明确允许且已恢复桌面验收。
+
+正式160ms关闭首轮尝试未验收：PID25076（中文Temp Review Root）虽UIA识别为SWDM，截图却是聊天，重新激活/选择仍错配，未发送close/click；`dec12-product-close-round1.mp4.json` encoder timeout、退出1，排除验收。进程仍存活；已请用户将SWDM切到前台并确认，当前等待可见状态回复（恢复桌面授权已获得）。三次正式录像及Completion实体点击仍待验，独立900/600阳性对照不升级为正式通过。
+
+同摘要三资产见 `leader-dec07-final-package-context.json`；安装RC6→final实际Update退出0、DLL匹配、credentials哈希保持见 `leader-dec07-final-upgrade-applied.json`，config本来缺失，不能宣称已有配置保存。新中文标准ZIP及RC6中文便携→final文件级验证见 `leader-dec07-final-portable-verified.json`，DLL匹配、预置的实际GUI生成配置hash保持；不冒充RC6现场交互或升级后启动读回。
+
+未决：完成详情两项失败定位及实体点击复验、设置修复纳入最终同源四模块两轮；当前候选启动与升级后数据读回、R16全按钮真实效果/反馈/截图、新闻价格库关联和离线重启、双主题/减少动态/中断手感、三原则终评与bug两轮、版本/CHANGELOG/tag同步及release/tag推送。关闭效果仍未签收，进展见下方诊断边界。所有发布六门与实际发布完成前不得关机。历史团队/测试计数/环境归因/旧七通链不可直接套用。
+
+独立900ms/600ms hold阳性对照 `artifacts/dec12-present-hold-control.mp4`为24.783333秒/693帧，显示卡片变暗至近消隐；只证明诊断，不是160ms产品签收。原自然配置错误5的外部持有者仍未知，修复与受控对照结论见设置结果JSON。
+
+---
+
+## 以下为历史交接原文（保留追溯）
+
 # SWDM 交接实验报告 v2（下一任 AI 读此文件即刻完全接手）
 
 **生成**：2026-10-08 · **工作区**：`C:\Users\Lenovo\Desktop\程序设计\steam mod program`
 **仓库**：GitHub `aqua-skies/Steam-Workshop-Download-Manager`,origin/main=0fe2624
 **产品状态**：**SWDM 2.0.2 已发布**（tag v2.0.2 + release id=406791614,Setup 81.4MB+Portable 74.2MB+nupkg 74.2MB;Portable 实测 FileVersion 2.0.2.0 启动存活 Responding=True)。历史：2.0.1(release 403163902)、2.0.0(402577370 已标作废=启动崩）。**产品无已知阻塞断点。**
+
+> ⚠️ **【警示 · 2026-10-09 docs-lead 域】本文件=2026-10-08 归档版，版本锚点与团队段已过时**：① origin/main 记 0fe2624 实为 tag v2.0.2 所指，真值=**925d0d9**；② 团队段为旧制（现为 8 域 leader 制）；③ §0「项目归档」等状态描述已失效——**2.1 开发已启动**；④ 状态机「六态」等已知失真清单见 `swdm2/docs/process/takeover_2.1/docs.md` §1.3。**现行状态以 `swdm2/docs/plan_2.1/DEV_PLAN_2.1.md` v1.1（captain 已认可）为准**；2.1 收尾（关机前）docs-lead 将全文刷新并将本版归档至 `docs/archive/HANDOVER_NEXT_AI_<版本>.md`。
 
 ---
 
@@ -52,7 +76,7 @@ git -c http.sslBackend=schannel -c http.proxy=http://127.0.0.1:7897 push origin 
   - `src/`:Swdm2.App(WPF)+Swdm2.Core+Swdm2.Steam+Swdm2.Downloads
   - `tests/`:Swdm2.Core.Tests/Swdm2.Steam.Tests/Swdm2.Downloads.Tests/Swdm2.UiTests + 四个控制台驱动（CoreTestsDriver/SteamTestsDriver/DownloadsTestsDriver/UiTestsDriver)
   - `spike/`:D0.2 基座实证（SpikeWpf+SpikeFlaUiTests)
-- 根：README.md(1.4.2 演示口径）、LICENSE、demo/(1.4.2 材料+4 截图）、`docs/research2/`（PCL2 研究）、`research/`（1.x 期 Steam 实测）
+- 根：README.md(1.4.2 演示口径）、LICENSE、demo/(1.4.2 材料+4 截图）、`docs/research2/`（PCL2 研究）、`legacy/research/`（1.x 期 Steam 实测）
 
 ---
 
@@ -272,5 +296,5 @@ cmd /c "git credential fill < swdm2\.dtmp\cred_in.txt > swdm2\.dtmp\cred_out.txt
 - `swdm2/docs/review_2.0_2.0.1.md` + review_2.0_2.0.0.md（发布门）
 - `swdm2/docs/architecture_2.0.md` / `visual_system_2.0.md` / `test_system_2.0.md`
 - PCL2:`docs/research2/pcl2_pages.md` + `pcl2_modules_controls.md` + `pcl2_xaml_patterns.md`
-- Steam 实测：`research/steam_429_403_research.md` + `steam_429_download_research.md` + `steam_game_search.md`（部分在 legacy/research/)
+- Steam 实测：`legacy/research/steam_429_403_research.md` + `legacy/research/steam_429_download_research.md` + `legacy/research/steam_game_search.md`（实体全部在 legacy/research/；根目录 research/ 不存在）
 - 白板账本：`.dsh-memory/workspaces/--C--Users-Lenovo-Desktop-程序设计-steam-mod-program--/handoff/PLAN.md` + handoff/*.md

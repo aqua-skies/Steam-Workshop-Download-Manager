@@ -238,7 +238,7 @@ NuGet/winget/brew 多渠道分发；`-pubfile`/`-ugc`/`-manifest-only`/`-cellid`
 
 ## 5. 协议层事实（我方研究结论，直接沿用）
 
-以下为 1.x 研究沉淀（`docs/research/steam_429_403_research.md`，2026-09-22 实测，单 IP n=3/组），**2.0 C# 实现必须原样保留这些请求头策略**：
+以下为 1.x 研究沉淀（`docs/legacy/research/steam_429_403_research.md`，2026-09-22 实测，单 IP n=3/组），**2.0 C# 实现必须原样保留这些请求头策略**：
 
 1. steamcommunity.com **详情页 429 由请求头指纹触发**：裸 Chrome UA 缺 `Accept-Language` **必 429**；补 **`Accept-Language: zh-CN,zh;q=0.9,en;q=0.8`** 或 **`X-Requested-With: XMLHttpRequest`** 任一即 200（各 3/3）。`Server: nginx` 无 CF-RAY（Steam 自家 nginx）。
 2. **429 响应从不带 `Retry-After`**（响应体 334468 字节）——**不能**用等响应头判冷却，只能客户端自退避。
@@ -342,5 +342,5 @@ client.DefaultRequestHeaders.Add("X-Requested-With", "XMLHttpRequest");  // 双�
 - `swdm/core/steamcmd_engine.py`（_DL_RE/_SUCCESS_RE/_FAIL_RE/_LOGIN_*_RE；+force_install_dir 位置；_run 三段式收尾；_redact_secrets；stall 看门狗）
 - `swdm/core/circuit.py`（熔断语义：3 次连续失败 / 连接级立即熔断 / 15s 冷却 / 半开）
 - `swdm/core/throttle.py`（差异化节流基准：sharedfiles 6s、browse 2s）
-- `docs/research/steam_429_403_research.md`（429 请求头指纹全量实测）
+- `docs/legacy/research/steam_429_403_research.md`（429 请求头指纹全量实测）
 - 姊妹报告：[idm_download_kernel.md](./idm_download_kernel.md)（IDM 内核 + SteamKit CDN 并行方案）

@@ -30,6 +30,12 @@ public sealed class SteamKitSessionManager : ISteamSessionManager
 
     public SteamSession? Current { get; private set; }
 
+    // Preserve only the protocol result for diagnostics; never retain credentials or Guard codes.
+    internal EResult? LastLogOnResult { get; private set; }
+
+    // Opt-in safe metadata only. Diagnostics must never receive login values.
+    internal Action<string>? LoginDiagnostic { get; set; }
+
     public SteamKitSessionManager(ISteamGuardPrompter? prompter = null, int? timeoutSeconds = null)
     {
         _prompter = prompter;
@@ -62,6 +68,7 @@ public sealed class SteamKitSessionManager : ISteamSessionManager
         {
             ct.ThrowIfCancellationRequested();
             var outcome = await (LogOnFunc ?? RealLogOnAsync)(attempt, ct).ConfigureAwait(false);
+            LastLogOnResult = outcome.Result;
 
             if (outcome.Result == EResult.OK)
             {
@@ -118,71 +125,227 @@ public sealed class SteamKitSessionManager : ISteamSessionManager
         var manager = new CallbackManager(client);
         var user = client.GetHandler<SteamUser>()!;
 
-        var connected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var loggedOn = new TaskCompletionSource<(EResult, ulong)>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        manager.Subscribe<SteamClient.ConnectedCallback>(_ => connected.TrySetResult(true));
-        manager.Subscribe<SteamUser.LoggedOnCallback>(cb =>
-            loggedOn.TrySetResult((cb.Result, cb.ClientSteamID is null ? 0UL : (ulong)cb.ClientSteamID)));
-
-        client.Connect();
-        using var registration = ct.Register(() =>
+        var outcome = await RunLoginCallbacksAsync(events => new LoginSubscriptions(
+                manager.Subscribe<SteamClient.ConnectedCallback>(_ => events.Connected()),
+                manager.Subscribe<SteamClient.DisconnectedCallback>(cb => events.Disconnected(cb.UserInitiated)),
+                manager.Subscribe<SteamUser.LoggedOnCallback>(cb => events.LoggedOn(
+                    (cb.Result, cb.ClientSteamID is null ? 0UL : (ulong)cb.ClientSteamID)))),
+            () => manager.RunWaitCallbacks(TimeSpan.FromMilliseconds(200)),
+            () => client.Connect(), () => SubmitLogOn(login, () => user.LogOnAnonymous(), details => user.LogOn(details)),
+            () => client.Disconnect(), TimeSpan.FromSeconds(_timeoutSeconds), ct, LoginDiagnostic).ConfigureAwait(false);
+        if (outcome.Result == EResult.OK)
         {
-            client.Disconnect();
-            connected.TrySetCanceled(ct);
-            loggedOn.TrySetCanceled(ct);
+            // Subsequent CDN operations own their callback pump; the login pump has already ended.
+            LiveClient = client;
+            LiveManager = manager;
+        }
+        return outcome;
+    }
+
+    internal sealed record LoginEvents(Action Connected, Action<bool> Disconnected,
+        Action<(EResult Result, ulong SteamId)> LoggedOn);
+
+    internal sealed class LoginSubscriptions(params IDisposable[] subscriptions) : IDisposable
+    {
+        public void Dispose()
+        {
+            foreach (var subscription in subscriptions) subscription.Dispose();
+        }
+    }
+
+    // Compatibility seam for controlled task-based callback tests.
+    internal static Task<(EResult Result, ulong SteamId)> RunLoginCallbacksAsync(
+        Task connected, Task<(EResult Result, ulong SteamId)> loggedOn,
+        Action runCallbacks, Action connect, Action submitLogOn, Action disconnect,
+        TimeSpan timeout, CancellationToken ct)
+    {
+        LoginEvents? events = null;
+        var sentConnected = false;
+        var sentLoggedOn = false;
+        return RunLoginCallbacksAsync(e => { events = e; return new LoginSubscriptions(); }, () =>
+        {
+            runCallbacks();
+            if (!sentConnected && connected.IsCompleted)
+            {
+                connected.GetAwaiter().GetResult();
+                sentConnected = true;
+                events!.Connected();
+            }
+            if (!sentLoggedOn && loggedOn.IsCompleted)
+            {
+                var outcome = loggedOn.GetAwaiter().GetResult();
+                sentLoggedOn = true;
+                events!.LoggedOn(outcome);
+            }
+        }, connect, submitLogOn, disconnect, timeout, ct);
+    }
+
+    internal static async Task<(EResult Result, ulong SteamId)> RunLoginCallbacksAsync(
+        Func<LoginEvents, IDisposable> subscribe, Action runCallbacks, Action connect,
+        Action submitLogOn, Action disconnect, TimeSpan timeout, CancellationToken ct,
+        Action<string>? diagnostic = null)
+    {
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var gate = new object();
+        var completion = new TaskCompletionSource<(EResult Result, ulong SteamId)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopped = false;
+        var wasConnected = false;
+        var attempts = 0;
+        var retainConnection = false;
+        var phase = "connecting";
+        void Trace(string stage, EResult? result = null, bool? userInitiated = null)
+        {
+            if (diagnostic is null) return;
+            try
+            {
+                // Every field is fixed protocol metadata; never interpolate login,
+                // SteamID, endpoint, exception text, or server-supplied strings.
+                diagnostic($"stage={stage};phase={phase};attempt={attempts};elapsedMs={clock.ElapsedMilliseconds};result={result};userInitiated={userInitiated}");
+            }
+            catch { /* A diagnostic sink cannot change the protocol outcome. */ }
+        }
+        bool CanAct()
+        {
+            if (stopped || completion.Task.IsCompleted || ct.IsCancellationRequested) return false;
+            if (clock.Elapsed < timeout) return true;
+            completion.TrySetResult((EResult.Timeout, 0));
+            Trace("deadline", EResult.Timeout);
+            return false;
+        }
+        void ConnectNext()
+        {
+            if (!CanAct()) return;
+            attempts++;
+            Trace("connect-start");
+            connect();
+            Trace("connect-return");
+        }
+        using var subscriptions = subscribe(new LoginEvents(
+            () =>
+            {
+                lock (gate)
+                {
+                    if (!CanAct() || wasConnected) return;
+                    wasConnected = true;
+                    Trace("connected");
+                    phase = "logon";
+                    Trace("logon-submit");
+                    submitLogOn(); // Exactly once, even if duplicate Connected callbacks arrive.
+                    Trace("logon-submitted");
+                }
+            },
+            userInitiated =>
+            {
+                lock (gate)
+                {
+                    if (!CanAct()) return;
+                    Trace("disconnected", userInitiated: userInitiated);
+                    if (!wasConnected && !userInitiated && attempts < 3) ConnectNext();
+                    else completion.TrySetResult((EResult.NoConnection, 0));
+                }
+            },
+            outcome =>
+            {
+                lock (gate)
+                {
+                    if (CanAct() && wasConnected)
+                    {
+                        Trace("logged-on", outcome.Result);
+                        completion.TrySetResult(outcome);
+                    }
+                }
+            }));
+        Task pump = Task.CompletedTask;
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            lock (gate) ConnectNext();
+            pump = Task.Run(() =>
+            {
+                while (!lifetime.IsCancellationRequested) runCallbacks();
+            });
+            var remaining = timeout - clock.Elapsed;
+            if (remaining <= TimeSpan.Zero)
+            {
+                Trace("deadline", EResult.Timeout);
+                return (EResult.Timeout, 0);
+            }
+            var waiting = completion.Task.WaitAsync(remaining, lifetime.Token);
+            var first = await Task.WhenAny(waiting, pump).ConfigureAwait(false);
+            if (first == pump)
+            {
+                await pump.ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                throw new InvalidOperationException("Login callback pump ended before the protocol stage completed.");
+            }
+            (EResult Result, ulong SteamId) outcome;
+            try { outcome = await waiting.ConfigureAwait(false); }
+            catch (TimeoutException)
+            {
+                Trace("deadline", EResult.Timeout);
+                return (EResult.Timeout, 0);
+            }
+            ct.ThrowIfCancellationRequested();
+            retainConnection = outcome.Result == EResult.OK;
+            Trace("complete", outcome.Result);
+            return outcome;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            Trace("cancelled");
+            throw;
+        }
+        finally
+        {
+            // Fence all callback actions before disconnecting. An already-running callback
+            // must leave this gate first; later callbacks cannot reconnect or submit logon.
+            lock (gate) stopped = true;
+            lifetime.Cancel();
+            Trace("cleanup-start");
+            try
+            {
+                if (!retainConnection)
+                {
+                    Trace("disconnect-start");
+                    disconnect();
+                    Trace("disconnect-return");
+                }
+            }
+            finally
+            {
+                try { await pump.ConfigureAwait(false); }
+                catch
+                {
+                    Trace("pump-fault");
+                    if (retainConnection) disconnect();
+                    throw;
+                }
+                finally { Trace("pump-stopped"); }
+                // The using subscription scope detaches login callbacks after the pump stops,
+                // including success: CDN operations subsequently own this callback manager.
+            }
+        }
+    }
+
+    // Keep the protocol dispatch testable without connecting to CM or authenticating an account.
+    internal static void SubmitLogOn(SteamSessionLogin login, Action anonymousLogOn,
+        Action<SteamUser.LogOnDetails> accountLogOn)
+    {
+        if (login.IsAnonymous)
+        {
+            anonymousLogOn();
+            return;
+        }
+
+        accountLogOn(new SteamUser.LogOnDetails
+        {
+            Username = login.Username,
+            Password = login.Password,
+            AuthCode = login.GuardCode,
+            TwoFactorCode = login.GuardCode,
         });
-
-        // 回调泵（后台线程，Disconnect 后自然退出）
-        var pump = Task.Run(() =>
-        {
-            while (!loggedOn.Task.IsCompleted)
-            {
-                manager.RunWaitCallbacks(TimeSpan.FromMilliseconds(200));
-            }
-        }, ct);
-
-        try
-        {
-            await connected.Task.WaitAsync(TimeSpan.FromSeconds(_timeoutSeconds), ct).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            client.Disconnect();
-            return (EResult.Timeout, 0);
-        }
-
-        var details = new SteamUser.LogOnDetails
-        {
-            // SteamKit 3.x:匿名也需 username+password（"anonymous"/"anonymous"——SteamKit 文档惯例）
-            Username = login.IsAnonymous ? "anonymous" : login.Username,
-            Password = login.IsAnonymous ? "anonymous" : login.Password,
-            AuthCode = login.IsAnonymous ? null : login.GuardCode,    // 邮箱 Steam Guard 码
-            TwoFactorCode = login.IsAnonymous ? null : login.GuardCode, // 2FA（同字段复用：首次试错后由 prompter 补）
-        };
-
-        user.LogOn(details);
-
-        try
-        {
-            var (result, steamId) = await loggedOn.Task.WaitAsync(TimeSpan.FromSeconds(_timeoutSeconds), ct).ConfigureAwait(false);
-            if (result == EResult.OK)
-            {
-                // D4.2:会话保持连接（CDN manifest 解析与下载的 SteamApps/SteamContent/UnifiedMessages 调用载体）
-                LiveClient = client;
-                LiveManager = manager;
-            }
-            else
-            {
-                client.Disconnect();
-            }
-            return (result, steamId);
-        }
-        catch (TimeoutException)
-        {
-            client.Disconnect();
-            return (EResult.Timeout, 0);
-        }
     }
 
     /// <summary>已连接的 Live 客户端（D4.2+ CDN 原语消费；未登录=null)。</summary>

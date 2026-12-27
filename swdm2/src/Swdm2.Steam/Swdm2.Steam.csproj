@@ -7,6 +7,7 @@
   <ItemGroup>
     <!-- SteamKit2 3.4.0（flatcontainer 2026-10-03 实查=最新稳定版；spec §2 NuGet 边界锁版本） -->
     <PackageReference Include="SteamKit2" Version="3.4.0" />
+    <PackageReference Include="AngleSharp" Version="1.5.0" />
   </ItemGroup>
 
   <PropertyGroup>
@@ -20,3 +21,4 @@
   </ItemGroup>
 
 </Project>
+

@@ -7,6 +7,9 @@ using FlaUI.Core.WindowsAPI;
 using FlaUI.UIA3;
 using System.Diagnostics;
 using System.IO;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text.Json;
 using Xunit;
 using Swdm2.UiTests.Tests.Smoke;
 
@@ -16,8 +19,8 @@ namespace Swdm2.UiTests.Tests.E2E;
 /// D10.1(t70): 全链真实输入实跑——用户原话「你自己有没有实地测试过
 /// 从选择游戏到选择mod到下载mod」。每步=物理鼠标/键盘+截图+UIA 副证+时间戳。
 /// 链：①启动→主页球体 ②设置→gmod→选 Garry's Mod ③浏览→真实条目
-/// ④条目详情→真实标题/作者 ⑤下载→任务行→落盘（Installed 数据根=
-/// %APPDATA%\SWDM\steamcmd\steamapps\workshop\content\4000\&lt;pubfile&gt;)。
+/// ④条目详情→真实标题/作者 ⑤下载→任务行→真实完成详情路径。
+/// 每次运行使用全新测试专属portable载荷，落盘仅验该root的content/4000/&lt;pubfile&gt;。
 /// 失败步骤如实记录（退货归属），不假绿。
 /// </summary>
 public class E2EJourneyRealInputTests
@@ -31,9 +34,11 @@ public class E2EJourneyRealInputTests
         try
         {
             Directory.CreateDirectory(ShotDir);
-            var path = Path.Combine(ShotDir, $"{name}_{DateTime.Now:HHmmss}.png");
-            Capture.MainScreen().ToFile(path);
-            Console.WriteLine($"E2E-SHOT {name}: {path} @{T()}");
+            var path = Path.Combine(ShotDir, $"{name}_{DateTime.Now:HHmmss}_{Guid.NewGuid():N}.png");
+            if (OwnedWindowFailureCapture.Save(path, explicitAppOnly: true))
+                Console.WriteLine($"E2E-SHOT {name}: {path} @{T()}");
+            else
+                Console.WriteLine($"E2E-SHOT unavailable {name}: no step image obtained @{T()}");
         }
         catch (Exception ex)
         {
@@ -42,6 +47,27 @@ public class E2EJourneyRealInputTests
     }
 
     private static string Elapsed(Stopwatch sw) => $"{sw.Elapsed.TotalSeconds:F1}s";
+
+    // Query only the launched process; diagnostics must never obscure the test failure.
+    private static bool ProcessEvidence(Process? process, out string evidence)
+    {
+        if (process is null) { evidence = "process=unavailable"; return false; }
+        try
+        {
+            process.Refresh();
+            var exited = process.HasExited;
+            evidence = $"pid={process.Id}; hasExited={exited}";
+            if (exited)
+            {
+                try { evidence += $"; exitCode={process.ExitCode}; exitCodeHex=0x{unchecked((uint)process.ExitCode):X8}"; }
+                catch (Exception ex) { evidence += $"; exitCodeUnavailable={ex.GetType().Name}"; }
+                try { evidence += $"; exitUtc={process.ExitTime.ToUniversalTime():O}"; }
+                catch (Exception ex) { evidence += $"; exitTimeUnavailable={ex.GetType().Name}"; }
+            }
+            return exited;
+        }
+        catch (Exception ex) { evidence = $"processQueryUnavailable={ex.GetType().Name}"; return false; }
+    }
 
     /// <summary>
     /// 验证式物理导航点击：物理点击后校验目标页标记 id 出现；未路由=重试（≤3)。
@@ -81,12 +107,106 @@ public class E2EJourneyRealInputTests
         return false;
     }
 
-    [WpfFact]
+    private static string CreateOwnedPortablePayload(string sourceExe)
+    {
+        Assert.True(Path.IsPathFullyQualified(sourceExe) && File.Exists(sourceExe)
+            && Path.GetFileName(sourceExe).Equals("Swdm2.App.exe", StringComparison.OrdinalIgnoreCase),
+            "E2E requires an explicit absolute SWDM2_APP_EXE built payload.");
+        var root = Path.Combine(Path.GetTempPath(), $"swdm2-e2e-owned-{Guid.NewGuid():N}");
+        Assert.False(Directory.Exists(root));
+        Directory.CreateDirectory(root);
+        var source = Path.GetDirectoryName(sourceExe)!;
+        var denied = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        { "config.json", "credentials.bin", "steamcmd.exe", "cache", "caches", "logs", "steamcmd", "downloads", "data", "TestArtifacts", "e2e_shots" };
+        void CopyPayloadDirectory(string from, string to, bool topLevel)
+        {
+            Assert.False((File.GetAttributes(from) & FileAttributes.ReparsePoint) != 0, "Payload directory cannot be a link.");
+            Directory.CreateDirectory(to);
+            foreach (var file in Directory.GetFiles(from))
+            {
+                var name = Path.GetFileName(file);
+                if (denied.Contains(name)) continue;
+                if (topLevel && !(name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                    || name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                    || name.EndsWith(".deps.json", StringComparison.OrdinalIgnoreCase)
+                    || name.EndsWith(".runtimeconfig.json", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("appsettings.json", StringComparison.OrdinalIgnoreCase))) continue;
+                Assert.False((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0, "Payload file cannot be a link.");
+                File.Copy(file, Path.Combine(to, name), overwrite: false);
+            }
+            foreach (var directory in Directory.GetDirectories(from))
+            {
+                var name = Path.GetFileName(directory);
+                if (denied.Contains(name)) continue;
+                // Only packaged resources/native runtimes/localizations, never arbitrary runtime data.
+                if (topLevel && !(name.Equals("runtimes", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("Assets", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("Resources", StringComparison.OrdinalIgnoreCase)
+                    || System.Text.RegularExpressions.Regex.IsMatch(name, @"^[a-z]{2}(?:-[A-Za-z]{2,4})?$"))) continue;
+                CopyPayloadDirectory(directory, Path.Combine(to, name), false);
+            }
+        }
+        CopyPayloadDirectory(source, root, true);
+        foreach (var required in new[] { "Swdm2.App.exe", "Swdm2.App.dll", "Swdm2.App.deps.json", "Swdm2.App.runtimeconfig.json", "appsettings.json" })
+            Assert.True(File.Exists(Path.Combine(root, required)), $"Built payload is missing required file: {required}");
+        // Shipped defaults are required to boot, but must not redirect this isolated run
+        // to an existing SteamCMD installation or another data root.
+        using (var defaults = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "appsettings.json"))))
+        {
+            foreach (var setting in new[] { (Section: "Steam", Key: "SteamCmdPath"), (Section: "Path", Key: "CustomRoot") })
+                if (defaults.RootElement.TryGetProperty(setting.Section, out var section)
+                    && section.TryGetProperty(setting.Key, out var value))
+                    Assert.True(value.ValueKind == JsonValueKind.Null
+                        || value.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(value.GetString()),
+                        "Built defaults must not redirect outside the E2E owned portable root.");
+        }
+        File.WriteAllText(Path.Combine(root, "swdm2.portable"), string.Empty);
+        return Path.Combine(root, Path.GetFileName(sourceExe));
+    }
+
+    private static string ValidateOwnedProductPath(string productPath, string contentRoot)
+    {
+        Assert.True(Path.IsPathFullyQualified(productPath), "Completion ProductPath must be absolute.");
+        var canonical = Path.GetFullPath(productPath);
+        var relative = Path.GetRelativePath(contentRoot, canonical);
+        var parts = relative.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
+        Assert.True(!Path.IsPathRooted(relative) && parts.Length >= 1 && parts.All(part => part != "..")
+            && ulong.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var pubfile) && pubfile > 0,
+            "Completion ProductPath must belong to this run's content/4000/<positive pubfile>.");
+        // Check the owned root's SteamCMD/content ancestry before any traversal.
+        for (var ancestor = new DirectoryInfo(contentRoot); ancestor is not null; ancestor = ancestor.Parent)
+        {
+            Assert.False((ancestor.Attributes & FileAttributes.ReparsePoint) != 0, "Owned content ancestry cannot redirect.");
+            if (ancestor.Name.StartsWith("swdm2-e2e-owned-", StringComparison.Ordinal)) break;
+        }
+        var current = contentRoot;
+        foreach (var part in parts)
+        {
+            current = Path.Combine(current, part);
+            Assert.True(Directory.Exists(current), "Completion directory must exist.");
+            Assert.False((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0, "Completion directory cannot redirect outside the owned root.");
+        }
+        return canonical;
+    }
+
+    private static List<string> OwnedFiles(string directory)
+    {
+        var files = new List<string>();
+        foreach (var entry in Directory.GetFileSystemEntries(directory))
+        {
+            var attributes = File.GetAttributes(entry);
+            Assert.False((attributes & FileAttributes.ReparsePoint) != 0, "Downloaded content cannot redirect outside the owned root.");
+            if ((attributes & FileAttributes.Directory) != 0) files.AddRange(OwnedFiles(entry));
+            else files.Add(entry);
+        }
+        return files;
+    }
+
+    [WpfFact(Timeout = 15 * 60 * 1000)]
     public async Task E2E_Select_Game_Browse_Detail_Download_Lands()
     {
-        var exe = UiTestHelpers.ResolveAppExe();
-        Assert.True(File.Exists(exe), $"app exe missing (publish first): {exe}");
-        Console.WriteLine($"E2E [{T()}] === START exe={exe} ===");
+        var sourceExe = Environment.GetEnvironmentVariable("SWDM2_APP_EXE");
+        Assert.False(string.IsNullOrWhiteSpace(sourceExe), "E2E requires explicit SWDM2_APP_EXE.");
 
         if (UiTestHelpers.MainScreenCaptureIsBlank())
         {
@@ -95,15 +215,35 @@ public class E2EJourneyRealInputTests
             return;
         }
 
+        var exe = CreateOwnedPortablePayload(sourceExe!);
+        var ownedRoot = Path.GetDirectoryName(exe)!;
+        var contentDir = Path.Combine(ownedRoot, "steamcmd", "steamapps", "workshop", "content", "4000");
+        Assert.False(Directory.Exists(Path.Combine(ownedRoot, "steamcmd")), "Payload must not include old SteamCMD or content.");
+        Directory.CreateDirectory(contentDir);
+        Assert.Empty(Directory.GetFileSystemEntries(contentDir));
+        File.WriteAllText(Path.Combine(ownedRoot, "e2e-initial-content.txt"),
+            $"checkedUtc={DateTimeOffset.UtcNow:O}\nportableMarkerPresent={File.Exists(Path.Combine(ownedRoot, "swdm2.portable"))}\ncontentRoot={contentDir}\nentryCount=0\n");
+        Console.WriteLine($"E2E [{T()}] === START ownedPortableRoot={ownedRoot}; content4000InitiallyEmpty=true ===");
         using var automation = new UIA3Automation();
-        var app = Application.Launch(exe);
+        Application? app = null;
+        Process? launchedProcess = null;
         var failures = new List<string>();
+        string? verifiedDetailTitle = null;
+        Environment.SetEnvironmentVariable("SWDM2_APP_EXE", exe);
         try
         {
+            app = Application.Launch(exe);
+            // Retain a process handle while alive so exit status survives process teardown.
+            try
+            {
+                launchedProcess = Process.GetProcessById(app.ProcessId);
+                _ = launchedProcess.Handle;
+            }
+            catch (Exception ex) { Console.WriteLine($"E2E process handle unavailable: {ex.GetType().Name}"); }
             var sw = Stopwatch.StartNew();
             var window = Retry.WhileNull(
                 () => automation.GetDesktop()
-                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell"))?.AsWindow(),
+                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell").And(cf.ByProcessId(app.ProcessId)))?.AsWindow(),
                 TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(0.2)).Result;
             sw.Stop();
             Assert.NotNull(window);
@@ -162,7 +302,7 @@ public class E2EJourneyRealInputTests
                 Shot("02_gmod_suggestions");
 
                 var suggestList = Retry.WhileNull(
-                    () => UiTestHelpers.VisibleElement(window, "SettingsPage_Game_SuggestionsList"),
+                    () => window.FindFirstDescendant(cf => cf.ByAutomationId("SettingsPage_Game_SuggestionsList")),
                     TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
                 AutomationElement? gmodItem = null;
                 if (suggestList is null)
@@ -195,11 +335,42 @@ public class E2EJourneyRealInputTests
                     else
                     {
                         window.Focus();
-                        UiTestHelpers.RealClick(gmodItem); // 物理选中
+                        // The Settings ScrollViewer may clip suggestions below the search box.
+                        // Scroll with the mouse, then reacquire both item and its actual button.
+                        var gmodButton = Retry.WhileNull(() =>
+                        {
+                            var currentList = window.FindFirstDescendant(
+                                cf => cf.ByAutomationId("SettingsPage_Game_SuggestionsList"));
+                            var currentItem = currentList?.FindAllChildren().FirstOrDefault(item =>
+                                (item.Name ?? "").Contains("Garry", StringComparison.OrdinalIgnoreCase));
+                            var button = currentItem?.FindFirstDescendant(
+                                cf => cf.ByControlType(FlaUI.Core.Definitions.ControlType.Button));
+                            var saveFooter = window.FindFirstDescendant(cf => cf.ByAutomationId("SettingsPage_SaveButton"));
+                            var safeBottom = saveFooter?.BoundingRectangle.Top - 16;
+                            if (button is not null && UiTestHelpers.TryClickableBounds(button, out var buttonBounds)
+                                && UiTestHelpers.TryClickableBounds(window, out var windowBounds)
+                                && safeBottom is { } bottom && buttonBounds.Bottom < bottom
+                                && windowBounds.Contains(buttonBounds)) return button;
+                            var currentSearch = window.FindFirstDescendant(
+                                cf => cf.ByAutomationId("SettingsPage_Game_SearchTextBox"));
+                            if (currentSearch is not null && UiTestHelpers.TryClickableBounds(currentSearch, out var searchBounds))
+                                Mouse.MoveTo(new System.Drawing.Point(searchBounds.X + searchBounds.Width / 2,
+                                    Math.Min(searchBounds.Y + searchBounds.Height / 2, (safeBottom ?? searchBounds.Bottom) - 8)));
+                            else if (UiTestHelpers.TryClickableBounds(window, out var scrollBounds))
+                                Mouse.MoveTo(new System.Drawing.Point(scrollBounds.X + scrollBounds.Width / 2,
+                                    scrollBounds.Y + scrollBounds.Height / 2));
+                            else throw new InvalidOperationException("Settings window has no valid physical scroll target.");
+                            Mouse.Scroll(-3); // real wheel input routed to the Settings scroll area
+                            return null;
+                        }, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
+                        Assert.NotNull(gmodButton);
+                        UiTestHelpers.RealClick(gmodButton); // physical click on the freshly resolved button
                         await Task.Delay(800);
                         var bound = window.FindFirstDescendant(
                             cf => cf.ByAutomationId("SettingsPage_Game_BoundDisplay"));
                         var boundText = bound?.Name ?? "(unset)";
+                        Assert.Contains("Garry", boundText, StringComparison.OrdinalIgnoreCase);
+                        Assert.Contains("4000", boundText);
                         Console.WriteLine(
                             $"E2E [{T()}] STEP2-PASS selected Garry's Mod, bound=\"{boundText}\" in {Elapsed(sw)}");
                         Shot("03_game_bound");
@@ -208,12 +379,77 @@ public class E2EJourneyRealInputTests
             }
 
             // ---------- STEP3 浏览工坊→真实条目（社区 HTML 真源） ----------
+            // Keep real game selection in this journey. An empty card has ChooseGame;
+            // a bound card goes DownloadMod -> GameHub -> explicit SwitchGame.
+            // Then physically type gmod+Enter -> GameHub's workshop section.
             sw.Restart();
-            if (!RealClickNav(window, "MainShell_Nav_BrowseButton",
-                    "WorkshopBrowsePage_PageLabel", "3-nav-browse"))
+            var step3Nav = RealClickNav(window, "MainShell_Nav_HomeButton",
+                    "DefaultGameCard_DownloadModButton", "3a-nav-home");
+            if (step3Nav)
             {
-                failures.Add("STEP3: 浏览页导航物理点击 3 次未路由（前台锁）");
-                Console.WriteLine($"E2E [{T()}] STEP3-FAIL browse nav not routed (3 attempts)");
+                step3Nav = UiTestHelpers.VisibleElement(window, "DefaultGameCard_ChooseGameLink") is not null
+                    ? RealClickNav(window, "DefaultGameCard_ChooseGameLink",
+                        "GameSelectPage_SearchBox", "3b-nav-gameselect")
+                    : RealClickNav(window, "DefaultGameCard_DownloadModButton",
+                        "GameHubPage_GameIdText", "3b-nav-bound-hub")
+                      && RealClickNav(window, "WorkshopBrowsePage_SwitchGameButton",
+                        "GameSelectPage_SearchBox", "3c-nav-gameselect");
+            }
+            var step3Hub = false;
+            if (step3Nav)
+            {
+                var gsSearch = window.FindFirstDescendant(
+                    cf => cf.ByAutomationId("GameSelectPage_SearchBox"));
+                if (gsSearch is not null)
+                {
+                    gsSearch.Focus();
+                    Wait.UntilInputIsProcessed();
+                    Thread.Sleep(300);
+                    Keyboard.Press(VirtualKeyShort.CONTROL); Keyboard.Type("a");
+                    Keyboard.Release(VirtualKeyShort.CONTROL);
+                    Keyboard.Type("gmod"); // 物理键盘输入（本地别名零网络命中）
+                    Wait.UntilInputIsProcessed();
+                    // Windows can retain a separate Chinese IME state for this
+                    // newly focused field. Observed composition was "g mo d",
+                    // which had not committed a SearchTerm at all.
+                    var inputHint = UiTestHelpers.VisibleElement(window, "GameSelectPage_StatusHint")?.Name;
+                    if (gsSearch.AsTextBox().Text != "gmod" || inputHint == "输入游戏名搜索（中英均可）")
+                    {
+                        Keyboard.Press(VirtualKeyShort.SHIFT); Keyboard.Release(VirtualKeyShort.SHIFT);
+                        Wait.UntilInputIsProcessed();
+                        Keyboard.Press(VirtualKeyShort.CONTROL); Keyboard.Press(VirtualKeyShort.KEY_A);
+                        Keyboard.Release(VirtualKeyShort.KEY_A); Keyboard.Release(VirtualKeyShort.CONTROL);
+                        Keyboard.Type(VirtualKeyShort.BACK);
+                        Keyboard.Type("gmod");
+                        Wait.UntilInputIsProcessed();
+                    }
+                    var typedSearch = Retry.WhileNull(() =>
+                    {
+                        var current = UiTestHelpers.VisibleElement(window, "GameSelectPage_SearchBox");
+                        var confirm = UiTestHelpers.VisibleElement(window, "GameSelectPage_ConfirmButton");
+                        return current?.AsTextBox().Text == "gmod" && confirm is not null ? current : null;
+                    }, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
+                    var observedSearch = UiTestHelpers.VisibleElement(window, "GameSelectPage_SearchBox");
+                    Console.WriteLine($"E2E [{T()}] STEP3-INPUT text=\"{observedSearch?.AsTextBox().Text ?? "<absent>"}\"; hubPresent={UiTestHelpers.VisibleElement(window, "GameHubPage_WorkshopTab") is not null}");
+                    Shot("04_game_select_typed");
+                    Assert.NotNull(typedSearch);
+                    Assert.Equal("gmod", typedSearch!.AsTextBox().Text);
+                    typedSearch.Focus();
+                    Wait.UntilInputIsProcessed();
+                    Keyboard.Press(VirtualKeyShort.RETURN);
+                    Keyboard.Release(VirtualKeyShort.RETURN);
+                    step3Hub = Retry.WhileNull(
+                        () => window.FindFirstDescendant(
+                            cf => cf.ByAutomationId("GameHubPage_WorkshopTab")),
+                        TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(0.5)).Result is not null;
+                }
+            }
+            if (!step3Nav || !step3Hub)
+            {
+                failures.Add("STEP3: 主页/默认卡/确认链物理输入未路由（前台锁）");
+                Console.WriteLine(
+                    $"E2E [{T()}] STEP3-FAIL nav chain not routed " +
+                    $"(step3Nav={step3Nav} step3Hub={step3Hub})");
                 Shot("04_browse_navfail");
             }
             else
@@ -269,7 +505,9 @@ public class E2EJourneyRealInputTests
                         // 已显真名）：标题轮询 ≤10s 等「非 demo 标题」出现
                         var title = titleEl.Name;
                         var demoAt = Elapsed(sw);
-                        for (var i = 0; i < 20 && (title.Contains("示例 mod") || title.Contains("Download Demo")); i++)
+                        bool UnresolvedTitle(string value) => string.IsNullOrWhiteSpace(value)
+                            || value == "请选择工坊物品" || value.Contains("示例 mod") || value.Contains("Download Demo");
+                        for (var i = 0; i < 20 && UnresolvedTitle(title); i++)
                         {
                             await Task.Delay(500);
                             titleEl = UiTestHelpers.VisibleElement(window, "ModDetailPage_TitleText");
@@ -278,8 +516,9 @@ public class E2EJourneyRealInputTests
 
                         // 真条目详情不应显 demo 兜底标题（v5/v6/v8 实测：富化完成后
                         // 应换真名；持久 demo=产品缺陷；瞬态 demo 已等富化消除）
-                        if (title.Contains("示例 mod") || title.Contains("Download Demo"))
+                        if (UnresolvedTitle(title))
                             failures.Add($"STEP4: 真条目详情=demo 兜底标题 \"{title}\"（富化后仍 demo?)");
+                        else verifiedDetailTitle = title;
                         var banner = window.FindFirstDescendant(
                             cf => cf.ByAutomationId("ModDetailPage_SampleBanner"));
                         var sampleShown = banner is { IsEnabled: true, IsOffscreen: false };
@@ -361,6 +600,9 @@ public class E2EJourneyRealInputTests
                                     var fileNameEl = row.FindFirstDescendant(
                                         cf => cf.ByAutomationId("DownloadsPage_TaskList_Item_FileNameText"));
                                     var fileName = fileNameEl?.Name ?? "";
+                                    Assert.False(string.IsNullOrWhiteSpace(verifiedDetailTitle), "A real detail title must resolve before downloading.");
+                                    Assert.Equal(verifiedDetailTitle, fileName);
+                                    Assert.False(string.IsNullOrWhiteSpace(fileName), "The actual download task must expose its title.");
                                     Console.WriteLine(
                                         $"E2E [{T()}] STEP5-PASS task row appeared, file=\"{fileName}\" in {Elapsed(sw)}");
 
@@ -368,12 +610,25 @@ public class E2EJourneyRealInputTests
                                     sw.Restart();
                                     string lastState = "?";
                                     var done = false;
+                                    string? waitFailure = null;
                                     while (sw.Elapsed < TimeSpan.FromMinutes(10))
                                     {
+                                        if (ProcessEvidence(launchedProcess, out var processState))
+                                        {
+                                            waitFailure = $"应用进程已退出 after {Elapsed(sw)}; {processState}";
+                                            break;
+                                        }
                                         var rowCur = Retry.WhileNull(
                                             () => UiTestHelpers.VisibleElement(window, "DownloadsPage_TaskList_Item"),
                                             TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(0.5)).Result;
-                                        if (rowCur is null) break;
+                                        if (rowCur is null)
+                                        {
+                                            var exited = ProcessEvidence(launchedProcess, out processState);
+                                            waitFailure = exited
+                                                ? $"应用进程已退出 after {Elapsed(sw)}; {processState}"
+                                                : $"任务行消失 after {Elapsed(sw)} (5s reacquire exhausted); {processState}";
+                                            break;
+                                        }
                                         var stateEl = rowCur.FindFirstDescendant(
                                             cf => cf.ByAutomationId("DownloadsPage_TaskList_Item_StateText"));
                                         lastState = stateEl?.Name ?? lastState;
@@ -381,7 +636,7 @@ public class E2EJourneyRealInputTests
 
                                         if (lastState == "失败" || lastState == "已取消")
                                         {
-                                            failures.Add($"STEP5: 下载终态={lastState}");
+                                            waitFailure = $"下载终态={lastState} after {Elapsed(sw)}";
                                             break;
                                         }
 
@@ -392,63 +647,73 @@ public class E2EJourneyRealInputTests
                                         $"E2E [{T()}] STEP5-wait done={done} state=\"{lastState}\" after {Elapsed(sw)}");
                                     if (!done)
                                     {
-                                        // 10min 超时=下载 stall(v5/v6 实测 provider 回退 AuthRequired 后无进展）
-                                        // 不能假绿：超时即失败（v6 教训=timeout 路径漏记 failures)
-                                        failures.Add(
-                                            $"STEP5: 下载 10min 未完成 state=\"{lastState}\"（provider 回退后 stall?)");
+                                        waitFailure ??= $"下载等待达到 10min 预算 after {Elapsed(sw)}";
+                                        failures.Add($"STEP5: {waitFailure}; state=\"{lastState}\"");
                                     }
 
                                     Shot("07_download_state");
 
-                                    // 落盘检查：Installed 数据根=%APPDATA%\SWDM(PathService L16
-                                    // AppFolderName="SWDM";arch-20 18:55 核证=全库唯一目录常量，
-                                    // 部署器/WorkshopContent/配置/日志共用同一 paths 实例；
-                                    // %LOCALAPPDATA%\Swdm2\current=Velopack exe 目录=有意双目录设计）
+                                    // Inspect only the completed task's real ProductPath in this fresh portable run.
                                     if (done)
                                     {
-                                        var pubFile = new string(fileName.Where(char.IsDigit).ToArray());
-                                        var root = Path.Combine(
-                                            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                                            "SWDM");
-                                        var contentDir = Path.Combine(root, "steamcmd", "steamapps",
-                                            "workshop", "content", "4000");
-                                        var landed = false;
-                                        long size = -1;
-                                        string? landedPath = null;
-                                        if (Directory.Exists(contentDir))
+                                        var completedRow = UiTestHelpers.VisibleElement(window, "DownloadsPage_TaskList_Item");
+                                        Assert.True(completedRow is not null, "Completed download row disappeared before opening completion details.");
+                                        var detailsButton = completedRow!.FindFirstDescendant(
+                                            cf => cf.ByAutomationId("DownloadsPage_TaskList_Item_CompletionButton"));
+                                        Assert.True(detailsButton is not null, "Completed row has no completion-details button.");
+                                        Console.WriteLine($"E2E [{T()}] STEP5-completion-click enabled={detailsButton!.IsEnabled}; offscreen={detailsButton.IsOffscreen}; buttonBounds={detailsButton.BoundingRectangle}; windowBounds={window.BoundingRectangle}");
+                                        UiTestHelpers.RealClick(detailsButton!);
+                                        var details = Retry.WhileNull(
+                                            () => automation.GetDesktop().FindFirstDescendant(cf =>
+                                                cf.ByProcessId(app.ProcessId).And(cf.ByName("下载完成详情")))?.AsWindow(),
+                                            TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
+                                        Assert.True(details is not null, "Completion-details dialog did not appear within 10s after one physical click; download state had already reached Completed.");
+                                        string productPath;
+                                        try
                                         {
-                                            var candidates = string.IsNullOrEmpty(pubFile)
-                                                ? Directory.GetFiles(contentDir, "*", SearchOption.AllDirectories)
-                                                : Directory.GetFiles(contentDir, pubFile, SearchOption.AllDirectories);
-                                            if (candidates.Length > 0)
-                                            {
-                                                landedPath = candidates[0];
-                                                size = new FileInfo(landedPath).Length;
-                                                landed = size > 0;
-                                            }
+                                            var texts = details!.FindAllDescendants(cf => cf.ByControlType(FlaUI.Core.Definitions.ControlType.Text))
+                                                .Select(element => element.Name ?? string.Empty).ToArray();
+                                            Assert.Contains(fileName, texts);
+                                            productPath = Assert.Single(texts.Where(Path.IsPathFullyQualified));
                                         }
-
-                                        if (landed)
+                                        finally
                                         {
-                                            Console.WriteLine(
-                                                $"E2E [{T()}] STEP6-PASS landed size={size}B path=\"{landedPath}\"");
-                                            Shot("08_landed");
+                                            var close = details!.FindFirstDescendant(cf => cf.ByAutomationId("OkButton"));
+                                            Assert.NotNull(close);
+                                            UiTestHelpers.RealClick(close!);
                                         }
-                                        else
+                                        var landedPath = ValidateOwnedProductPath(productPath, contentDir);
+                                        var landedFiles = OwnedFiles(landedPath);
+                                        Assert.NotEmpty(landedFiles);
+                                        var payloadFiles = landedFiles.Where(file => !Path.GetFileName(file)
+                                            .Equals(".swdm-installed.json", StringComparison.OrdinalIgnoreCase)).ToArray();
+                                        Assert.NotEmpty(payloadFiles);
+                                        var payloadBytes = payloadFiles.Sum(file => new FileInfo(file).Length);
+                                        Assert.True(payloadBytes > 0, "An installed baseline alone is not downloaded content.");
+                                        long totalBytes = 0;
+                                        var manifest = new List<string> { "relativePath\tbytes\tsha256" };
+                                        foreach (var file in landedFiles.OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
                                         {
-                                            failures.Add(
-                                                $"STEP6: 落盘失败（下载完成但文件不存在/size=0,pubfile={pubFile})");
-                                            Console.WriteLine(
-                                                $"E2E [{T()}] STEP6-FAIL no landed file (pubfile={pubFile}, " +
-                                                $"contentDir exists={Directory.Exists(contentDir)})");
+                                            var size = new FileInfo(file).Length;
+                                            using var stream = File.OpenRead(file);
+                                            var hash = Convert.ToHexString(SHA256.HashData(stream));
+                                            totalBytes = checked(totalBytes + size);
+                                            manifest.Add($"{Path.GetRelativePath(landedPath, file)}\t{size}\t{hash}");
                                         }
+                                        Assert.True(totalBytes > 0, "Completed content must contain positive bytes.");
+                                        var manifestPath = Path.Combine(ownedRoot, "e2e-landed-files.tsv");
+                                        File.WriteAllLines(manifestPath, manifest);
+                                        Console.WriteLine($"E2E [{T()}] STEP6-PASS ProductPath={landedPath}; files={landedFiles.Count}; bytes={totalBytes}; payloadBytes={payloadBytes}; manifest={manifestPath}; initiallyEmpty=true");
+                                        Shot("08_landed");
                                     }
                                 }
                                 }
                                 catch (Exception ex)
                                 {
                                     // 驱动级崩前最后证据（不可恢复的硬崩不在此.catch 范围）
-                                    failures.Add($"STEP5: 行等待异常 {ex.GetType().Name}: {ex.Message[..Math.Min(80, ex.Message.Length)]}");
+                                    ProcessEvidence(launchedProcess, out var exceptionProcessState);
+                                    Console.WriteLine($"E2E [{T()}] STEP5-EXC process after {Elapsed(sw)}: {exceptionProcessState}");
+                                    failures.Add($"STEP5: 下载行/完成详情/落盘验证异常 after {Elapsed(sw)}; {exceptionProcessState}; {ex.GetType().Name}: {ex.Message[..Math.Min(180, ex.Message.Length)]}");
                                     Console.WriteLine(
                                         $"E2E [{T()}] STEP5-EXC {ex.GetType().Name}: " +
                                         $"{ex.Message[..Math.Min(100, ex.Message.Length)]}");
@@ -468,10 +733,24 @@ public class E2EJourneyRealInputTests
                 Console.WriteLine("E2E-PASS full journey real-input e2e complete");
             else
                 Console.WriteLine("E2E-PARTIAL 部分步骤失败（已如实记录+退货归属）");
+            Assert.Empty(failures);
+        }
+        catch
+        {
+            Shot("failure_before_cleanup");
+            throw;
         }
         finally
         {
+            // Capture natural exit status BEFORE cleanup kills a still-running app.
+            ProcessEvidence(launchedProcess, out var finalProcessState);
+            var evidence = $"observedUtc={DateTimeOffset.UtcNow:O}\nphase=before-cleanup\n{finalProcessState}\n";
+            Console.WriteLine($"E2E [{T()}] PROCESS before-cleanup: {finalProcessState}");
+            try { File.WriteAllText(Path.Combine(ownedRoot, "e2e-process-evidence.txt"), evidence); }
+            catch (Exception ex) { Console.WriteLine($"E2E process evidence write unavailable: {ex.GetType().Name}"); }
             try { app?.Kill(); } catch { /* cleanup */ }
+            try { launchedProcess?.Dispose(); } catch { /* diagnostic handle cleanup */ }
+            Environment.SetEnvironmentVariable("SWDM2_APP_EXE", sourceExe);
         }
     }
 }

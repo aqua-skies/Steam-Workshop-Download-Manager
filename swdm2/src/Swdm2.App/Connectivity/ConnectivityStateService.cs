@@ -74,17 +74,38 @@ public sealed class ConnectivityStateService : IConnectivityState, IConnectivity
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var probe = new EndpointProbe(_factory, _options.Proxy, _timeout, _endpointOverrides);
-            var snapshot = await probe.ProbeAsync(ct).ConfigureAwait(false);
-            if (!SameSnapshot(_current, snapshot))
-            {
-                _current = snapshot;
-                Changed?.Invoke(this, snapshot);
-            }
+            await ProbeAndApplyAsync(ct).ConfigureAwait(false);
         }
         finally
         {
             _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Wait for an in-flight startup probe, or recheck an unavailable endpoint before
+    /// an explicit operation. The client still enforces the resulting reachability gate.
+    /// </summary>
+    public async Task EnsureEndpointAsync(EndpointKind endpoint, CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (!_current.TryGetValue(endpoint, out var status)
+                || status.Reach is not (Reachability.Direct or Reachability.ViaProxy))
+                await ProbeAndApplyAsync(ct).ConfigureAwait(false);
+        }
+        finally { _gate.Release(); }
+    }
+
+    private async Task ProbeAndApplyAsync(CancellationToken ct)
+    {
+        var probe = new EndpointProbe(_factory, _options.Proxy, _timeout, _endpointOverrides);
+        var snapshot = await probe.ProbeAsync(ct).ConfigureAwait(false);
+        if (!SameSnapshot(_current, snapshot))
+        {
+            _current = snapshot;
+            Changed?.Invoke(this, snapshot);
         }
     }
 

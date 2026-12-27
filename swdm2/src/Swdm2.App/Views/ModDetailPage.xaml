@@ -23,7 +23,7 @@
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" Padding="16">
+    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="16">
         <StackPanel>
             <!-- 整页错误态（加载失败；重试命令） -->
             <Border AutomationProperties.AutomationId="ModDetailPage_ErrorBanner"
@@ -38,21 +38,20 @@
                                Text="{Binding ErrorMessage}" VerticalAlignment="Center"
                                Foreground="{DynamicResource swdm-Danger500Brush}" TextWrapping="Wrap"/>
                     <Button AutomationProperties.AutomationId="ModDetailPage_ReloadButton"
+                            Style="{DynamicResource swdm-ButtonStyle}"
                             Content="重试" Padding="10,3" Margin="12,0,0,0"
-                            Command="{Binding ReloadCommand}"
-                            Foreground="{DynamicResource swdm-TextOnAccentBrush}"
-                            Background="{DynamicResource swdm-Accent500Brush}"/>
+                            Command="{Binding ReloadCommand}"/>
                 </StackPanel>
             </Border>
 
-            <!-- D5.20b:示例数据显式标注（sample 仅离线/无 id 兜底；真实条目从浏览页点入） -->
+            <!-- 未选择物品提示；保留原 AutomationId 和 IsSampleMode 绑定兼容现有调用。 -->
             <Border AutomationProperties.AutomationId="ModDetailPage_SampleBanner"
                     Background="{DynamicResource swdm-Warning100Brush}"
                     BorderBrush="{DynamicResource swdm-Warning500Brush}" BorderThickness="1"
                     CornerRadius="6" Padding="10,6" Margin="0,0,0,12"
                     Visibility="{Binding IsSampleMode, Converter={StaticResource swdm-BoolToVisibility}}">
                 <!-- t68 修：Binding.Converter 非 DependencyProperty=不能用 DynamicResource（XamlParseException 启动崩);改 StaticResource(App.xaml 已注册键） -->
-                <TextBlock Text="示例数据 · 离线兜底——从「工坊」列表点击 mod 条目查看真实详情"
+                <TextBlock Text="尚未选择 Mod，请从「工坊」列表点击条目查看详情。"
                            FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap"
                            Foreground="{DynamicResource swdm-Warning500Brush}"/>
             </Border>
@@ -91,16 +90,38 @@
             <!-- 依赖列表（API required_items;保留 id=契约表） -->
             <TextBlock FontWeight="SemiBold" Margin="0,4,0,4"
                        Foreground="{DynamicResource swdm-TextPrimaryBrush}"
-                       Text="dependency list"/>
+                       Text="依赖项"/>
             <TextBlock AutomationProperties.AutomationId="ModDetailPage_DependenciesSourceLabel"
                        Text="{Binding DependenciesSource}" FontSize="11" Margin="0,0,0,4"
                        Foreground="{DynamicResource swdm-TextTertiaryBrush}"/>
             <ListBox AutomationProperties.AutomationId="ModDetailPage_DependencyList_Items"
-                     ItemsSource="{Binding DependencyRows}" Height="140" Margin="0,0,0,8">
+                     ItemsSource="{Binding DependencyRows}" MinHeight="30" MaxHeight="140" Margin="0,0,0,8"
+                     Background="{DynamicResource swdm-SurfaceCardBrush}"
+                     Foreground="{DynamicResource swdm-TextPrimaryBrush}"
+                     BorderBrush="{DynamicResource swdm-StrokeHairlineBrush}" BorderThickness="1"
+                     HorizontalContentAlignment="Stretch"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListBox.Style>
+                    <Style TargetType="ListBox">
+                        <Style.Triggers>
+                            <Trigger Property="HasItems" Value="False">
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListBox">
+                                            <Border Padding="8,5" Background="{DynamicResource swdm-SurfaceCardBrush}">
+                                                <TextBlock Text="暂无可显示的依赖信息" Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
+                                            </Border>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </ListBox.Style>
                 <ListBox.ItemTemplate>
                     <DataTemplate>
                         <TextBlock Text="{Binding Display}"
-                                   Foreground="{DynamicResource swdm-TextPrimaryBrush}"/>
+                                   Foreground="{DynamicResource swdm-TextPrimaryBrush}" TextWrapping="Wrap"/>
                     </DataTemplate>
                 </ListBox.ItemTemplate>
             </ListBox>
@@ -111,6 +132,11 @@
                        Visibility="{Binding HasConflictsVisibility}"/>
             <ListBox AutomationProperties.AutomationId="ModDetailPage_ConflictList_Items"
                      ItemsSource="{Binding Conflicts}" Height="100" Margin="0,0,0,8"
+                     Background="{DynamicResource swdm-SurfaceCardBrush}"
+                     Foreground="{DynamicResource swdm-TextPrimaryBrush}"
+                     BorderBrush="{DynamicResource swdm-StrokeHairlineBrush}" BorderThickness="1"
+                     HorizontalContentAlignment="Stretch"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                      Visibility="{Binding HasConflictsVisibility}">
                 <ListBox.ItemTemplate>
                     <DataTemplate>
@@ -128,7 +154,22 @@
                        Text="{Binding CommentsStatus}" FontSize="11" Margin="0,0,0,4"
                        Foreground="{DynamicResource swdm-TextTertiaryBrush}"/>
             <ListBox AutomationProperties.AutomationId="ModDetailPage_CommentList_Items"
-                     ItemsSource="{Binding Comments}" Height="200" Margin="0,0,0,12">
+                     ItemsSource="{Binding Comments}" MinHeight="30" MaxHeight="200" Margin="0,0,0,12"
+                     Background="{DynamicResource swdm-SurfaceCardBrush}"
+                     Foreground="{DynamicResource swdm-TextPrimaryBrush}"
+                     BorderBrush="{DynamicResource swdm-StrokeHairlineBrush}" BorderThickness="1"
+                     HorizontalContentAlignment="Stretch"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListBox.Style>
+                    <Style TargetType="ListBox">
+                        <Style.Triggers>
+                            <!-- CommentsStatus above remains the source of loading/failure/empty information. -->
+                            <Trigger Property="HasItems" Value="False">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </ListBox.Style>
                 <ListBox.ItemTemplate>
                     <DataTemplate>
                         <StackPanel Margin="0,4">
@@ -148,23 +189,19 @@
                 </ListBox.ItemTemplate>
             </ListBox>
 
-            <ListBox AutomationProperties.AutomationId="ModDetailPage_Comments"
-                     ItemsSource="{Binding Comments}" Height="200" Margin="0,0,0,12">
-            </ListBox>
         </StackPanel>
     </ScrollViewer>
 
         <!-- t71/t70:固定底部操作栏——ScrollViewer 内容再长，下载钮始终在可见区
              （qa e2e rect y887>winBottom809 出界修复；AutomationId 不变=P0 旅程锚点） -->
-        <Border Grid.Row="1" Background="{DynamicResource swdm-SurfaceBrush}"
-                BorderBrush="{DynamicResource swdm-DividerBrush}" BorderThickness="0,1,0,0"
+        <Border Grid.Row="1" Background="{DynamicResource swdm-SurfaceCardBrush}"
+                BorderBrush="{DynamicResource swdm-StrokeHairlineBrush}" BorderThickness="0,1,0,0"
                 Padding="16,10" HorizontalAlignment="Stretch">
             <Button AutomationProperties.AutomationId="ModDetailPage_DownloadButton"
+                    Style="{DynamicResource swdm-PrimaryButtonStyle}"
                     Content="⬇ 下载 Mod"
                     Command="{Binding DownloadCommand}"
-                    Padding="20,10" FontSize="15" FontWeight="Bold" HorizontalAlignment="Left"
-                    Foreground="{DynamicResource swdm-TextOnAccentBrush}"
-                    Background="{DynamicResource swdm-Accent500Brush}"/>
+                    HorizontalAlignment="Left"/>
         </Border>
     </Grid>
 </pages:PageBase>

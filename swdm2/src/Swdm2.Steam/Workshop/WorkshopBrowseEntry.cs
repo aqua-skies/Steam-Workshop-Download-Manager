@@ -1,4 +1,4 @@
-namespace Swdm2.Steam.Workshop;
+﻿namespace Swdm2.Steam.Workshop;
 
 /// <summary>
 /// 工坊浏览条目（t56 D5.17):
@@ -17,5 +17,7 @@ public sealed record WorkshopBrowseEntry(
     string? PreviewImageUrl = null)
 {
     /// <summary>真不可变 Tags（数组防御性拷贝；1.x 原地更新闪烁学费）。</summary>
-    public IReadOnlyList<string> Tags { get; } = Tags;
+    public IReadOnlyList<string> Tags { get; } = Array.AsReadOnly(Tags.ToArray());
+    public WorkshopPreviewSource PreviewSource { get; init; }
+    public WorkshopPreviewDescriptor Preview => WorkshopPreviewDescriptor.FromUrl(PreviewImageUrl, PreviewSource);
 }

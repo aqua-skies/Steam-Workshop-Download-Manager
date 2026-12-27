@@ -15,7 +15,7 @@ public interface IDownloadEventBus : IAsyncDisposable
     /// <summary>上报进度（原始字节；总线聚合成快照并节流投递）。</summary>
     Task ReportProgressAsync(DownloadTaskId taskId, ulong bytesReceived, ulong? totalBytes,
         DownloadState? state = null, IReadOnlyList<int>? segments = null, string? message = null,
-        CancellationToken ct = default);
+        CancellationToken ct = default, bool bytesReceivedKnown = true);
 
     /// <summary>订阅节流后的事件流；返回取消订阅句柄。</summary>
     IDisposable Subscribe(Func<ProgressSnapshot, Task> handler);

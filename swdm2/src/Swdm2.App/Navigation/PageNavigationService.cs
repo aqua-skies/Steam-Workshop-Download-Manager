@@ -1,148 +1,159 @@
-using System;
-using System.Collections.Generic;
-using System.Windows;
-using System.Windows.Input;
 using System.Windows.Controls;
-using System.Windows.Threading;
+using System.Windows.Input;
+using Swdm2.App.Ui.Controls;
 using Swdm2.App.Ui.Pages;
+using Swdm2.Core.Domain;
 
 namespace Swdm2.App.Navigation;
 
 /// <summary>
-/// 页面导航服务（t2 §2.5;pcl2 §3.2 可粘贴实现的 2.0 等价）。
-/// 容器替换：PageHost(ContentControl).Content = 页面（不用 Frame/Page)。
-/// 返回栈：Stack&lt;Func&lt;PageBase&gt;&gt;（工厂，重复进入刷新实例）。
-/// 切换时序（PCL2 实测 110→30ms;⚠️[参数待重标定]，Common.xaml swdm-MotionPageOut/In)：
-/// StopPreviousAnimations → 旧页 RunExit() → +110ms 替换 Content（新页 Opacity=0)
-/// → +30ms 新页 Opacity=1 + RunEnter()。
-/// 时序推进=DispatcherTimer（消息循环驱动，headless 测试可断言时间戳区间）。
+/// Commits accepted routes synchronously. Visual completion never mutates history or starts
+/// a queued route. Game/global history retains the source page's region and identity.
 /// </summary>
 public sealed class PageNavigationService
 {
-    private readonly Stack<Func<PageBase>> _backStack = new();
+    private readonly Stack<RouteSnapshot> _globalStack = new();
+    private readonly Stack<RouteSnapshot> _gameStack = new();
     private ContentControl? _host;
     private PageBase? _current;
-    private bool _navigating;
-
-    /// <summary>绑定页面容器（MainWindow 构造时调用）。</summary>
-    public void Attach(ContentControl host)
-    {
-        _host = host ?? throw new ArgumentNullException(nameof(host));
-    }
-
-    /// <summary>当前页（无则 null)。</summary>
+    private enum NavRegion { Global, Game }
+    private NavRegion _region;
+    private readonly record struct RouteKey(Type PageType, int? GameId);
+    private readonly record struct RouteSnapshot(PageBase Page, RouteKey? Route);
+    private RouteKey? _route;
     public PageBase? Current => _current;
+    public int BackStackDepth => _globalStack.Count + _gameStack.Count;
+    public int GlobalStackDepth => _globalStack.Count;
+    public int GameStackDepth => _gameStack.Count;
 
-    /// <summary>返回栈深度。</summary>
-    public int BackStackDepth => _backStack.Count;
+    public void Attach(ContentControl host) => _host = host ?? throw new ArgumentNullException(nameof(host));
 
-    /// <summary>
-    /// 导航到页面（factory 在前，keepInStack=true 推入返回栈，主页入口传 false)。
-    /// factory 为空时 new T()。
-    /// </summary>
     public void Navigate<T>(Func<T>? factory = null, bool keepInStack = true) where T : PageBase, new()
+        => NavigateCore(factory, keepInStack, null, false);
+    public void Navigate<T>(AppId gameId, Func<T>? factory = null, bool keepInStack = true) where T : PageBase, new()
     {
-        if (_host is null)
-            throw new InvalidOperationException("PageNavigationService 未 Attach 页面容器");
-
-        if (_navigating)
-            return; // 时序内重入直接吞（按钮连点）
-
-        _navigating = true;
-        try
-        {
-            var pageOut = ((Duration)_host.FindResource("swdm-MotionPageOut")).TimeSpan;
-            var pageIn = ((Duration)_host.FindResource("swdm-MotionPageIn")).TimeSpan;
-
-            // 工厂闭包必须在 push 时求值（否则捕获可变 _current,GoBack 回到错误页）
-            if (keepInStack && _current is not null)
-            {
-                var snapshot = _current;
-                _backStack.Push(() => snapshot);
-            }
-
-            // ① 停旧页全部命名轨道（防重入）
-            _current?.StopAnimations();
-            // ② 旧页退出动画
-            _current?.RunExit();
-
-            // ③ +110ms：替换 Content（新页 Opacity=0)
-            var swapTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = pageOut };
-            swapTimer.Tick += (_, _) =>
-            {
-                swapTimer.Stop();
-                var next = factory is null ? new T() : factory();
-                next.Opacity = 0;
-                _current = next;
-                _host.Content = next;
-
-                // ④ +30ms：抬升 Opacity + RunEnter（交错进入）
-                var enterTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = pageIn };
-                enterTimer.Tick += (_, _) =>
-                {
-                    enterTimer.Stop();
-                    next.Opacity = 1;
-                    next.RunEnter();
-                    _navigating = false;
-                    // t62 死钮修复：计时器式切页结束后传播 CanExecute 重查
-                    // （GoBack 等依赖 BackStackDepth 的命令否则停在旧禁用态）
-                    CommandManager.InvalidateRequerySuggested();
-                };
-                enterTimer.Start();
-            };
-            swapTimer.Start();
-        }
-        catch
-        {
-            _navigating = false;
-            throw;
-        }
+        ArgumentNullException.ThrowIfNull(gameId);
+        NavigateCore(factory, keepInStack, gameId, false);
+    }
+    public void NavigateImmediate<T>(Func<T>? factory = null, bool keepInStack = true) where T : PageBase, new()
+        => NavigateCore(factory, keepInStack, null, true);
+    public void NavigateImmediate<T>(AppId gameId, Func<T>? factory = null, bool keepInStack = true) where T : PageBase, new()
+    {
+        ArgumentNullException.ThrowIfNull(gameId);
+        NavigateCore(factory, keepInStack, gameId, true);
     }
 
-    /// <summary>返回上一页（出栈；栈空返回 false)。导航到主页用 keepInStack=false。</summary>
+    private void NavigateCore<T>(Func<T>? factory, bool keepInStack, AppId? gameId, bool immediate) where T : PageBase, new()
+    {
+        RequireHost();
+        var route = new RouteKey(typeof(T), gameId?.Value);
+        if (_route == route)
+        {
+            // A command feedback route must also remove any outstanding old visual overlay.
+            if (immediate && _host is TransitionPresenter presenter) presenter.Settle();
+            return;
+        }
+        // Construction can fail without corrupting the accepted route or history.
+        var next = factory is null ? new T() : factory();
+        var deeper = gameId is not null || typeof(T).Name.Contains("Detail", StringComparison.Ordinal)
+            || typeof(T).Name == "GameSelectPage";
+        var kind = immediate ? PageTransitionKind.Immediate : deeper
+            ? PageTransitionKind.Forward : PageTransitionKind.Peer;
+        var direction = NavigationPosition(next) >= NavigationPosition(_current) ? 1 : -1;
+        PushSource(keepInStack);
+        _region = gameId is null ? NavRegion.Global : NavRegion.Game;
+        _route = route;
+        Commit(next, kind, direction);
+    }
+
     public bool GoBack()
     {
-        if (_backStack.Count == 0)
-            return false;
-        var factory = _backStack.Pop();
-        var page = factory();
-        PushContentDirect(page);
+        var stack = _gameStack.Count > 0 ? _gameStack : _globalStack;
+        if (stack.Count == 0) return false;
+        RequireHost();
+        var entry = stack.Peek();
+        var next = entry.Page;
+        stack.Pop();
+        _region = ReferenceEquals(stack, _gameStack) ? NavRegion.Game : NavRegion.Global;
+        // Route metadata coalesces repeated destinations; it never supplies business game state.
+        _route = entry.Route;
+        Commit(next, PageTransitionKind.Back);
         return true;
     }
 
-    /// <summary>直接替换内容（无时序，GoBack/初始化路径/编排接管动画路径）。</summary>
-    private void PushContentDirect(PageBase page)
+    public void SwitchGame(AppId gameId)
     {
-        if (_host is null)
-            throw new InvalidOperationException("PageNavigationService 未 Attach 页面容器");
-        _current?.StopAnimations();
-        _current = page;
-        page.Opacity = 1;
-        _host.Content = page;
-        // t62 死钮修复：栈深度变化后必须传播 CanExecute 重查（DispatcherTimer
-        // 切页不触发 CommandManager.RequerySuggested → GoBack 钮停在初始禁用态）
+        ArgumentNullException.ThrowIfNull(gameId);
+        _gameStack.Clear();
+        _route = null;
         CommandManager.InvalidateRequerySuggested();
     }
 
-    /// <summary>
-    /// t65(D5.20d):无动画直接换页=切页编排 DetailEnter 相接线路径。
-    /// 由调用方编排（PageTransitionOrchestrator)持有动画时序；本方法只挂树+入栈。
-    /// A7 终值由编排 Storyboard Completed 钉死（Opacity 终值 1)。
-    /// </summary>
-    public void SwapDirect(PageBase page, bool keepInStack = true)
+    /// <summary>Caller-owned sphere/detail choreography: mount immediately without competing clocks.</summary>
+    public void SwapDirect(PageBase page, bool keepInStack = true) => SwapCore(page, null, keepInStack);
+    public void SwapDirect(PageBase page, AppId gameId, bool keepInStack = true)
+    {
+        ArgumentNullException.ThrowIfNull(gameId);
+        SwapCore(page, gameId, keepInStack);
+    }
+    private void SwapCore(PageBase page, AppId? gameId, bool keepInStack)
     {
         ArgumentNullException.ThrowIfNull(page);
-        if (_host is null)
-            throw new InvalidOperationException("PageNavigationService 未 Attach 页面容器");
-        if (keepInStack && _current is not null)
-            _backStack.Push(() => _current);
-        PushContentDirect(page);
+        RequireHost();
+        if (ReferenceEquals(page, _current)) return;
+        PushSource(keepInStack);
+        _region = gameId is null ? NavRegion.Global : NavRegion.Game;
+        _route = new RouteKey(page.GetType(), gameId?.Value);
+        Commit(page, PageTransitionKind.Immediate);
     }
 
-    /// <summary>初始化首页（无退出动画，直接放置）。</summary>
     public void Initialize<T>(Func<T>? factory = null) where T : PageBase, new()
     {
+        RequireHost();
         var page = factory is null ? new T() : factory();
-        PushContentDirect(page);
+        _region = NavRegion.Global;
+        _route = new RouteKey(page.GetType(), null);
+        // Home owns its two scene groups (sphere/card); don't double-transform them.
+        Commit(page, page is SphereHomePage ? PageTransitionKind.Immediate : PageTransitionKind.Initial);
     }
+
+    private void PushSource(bool keep)
+    {
+        if (!keep || _current is null) return;
+        var snapshot = _current;
+        (_region == NavRegion.Game ? _gameStack : _globalStack).Push(new RouteSnapshot(snapshot, _route));
+    }
+
+    private void Commit(PageBase next, PageTransitionKind kind, int direction = 1)
+    {
+        var host = RequireHost();
+        var transferFocus = _current?.IsKeyboardFocusWithin == true;
+        if (!ReferenceEquals(_current, next))
+        {
+            if (transferFocus) Keyboard.ClearFocus();
+            _current?.SetNavigationActive(false); // Stop scene clocks immediately, before visual exit.
+            _current?.RunExit(); // Cancel page requests now; shell-owned downloads continue.
+        }
+        _current = next;
+        next.RestoreContentState();
+        next.RunEnter();
+        if (host is TransitionPresenter presenter) presenter.Present(next, kind, direction);
+        else host.Content = next; // Plain containers keep the same synchronous route contract.
+        next.SetNavigationActive(true);
+        if (transferFocus)
+            next.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() =>
+            {
+                if (ReferenceEquals(_current, next)) next.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+            }));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    private ContentControl RequireHost() => _host ?? throw new InvalidOperationException("PageNavigationService 未 Attach 页面容器");
+    private static int NavigationPosition(PageBase? page) => page?.GetType().Name switch
+    {
+        "DownloadsPage" => 1,
+        "LibraryPage" => 2,
+        "SettingsPage" => 3,
+        _ => 0,
+    };
 }

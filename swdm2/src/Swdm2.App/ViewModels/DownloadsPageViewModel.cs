@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Input;
 using Swdm2.App.Ui.Controls;
-using Swdm2.App.Views;
 using Swdm2.Core.Domain;
 using Swdm2.Downloads.Events;
 using Swdm2.Downloads.Queue;
@@ -22,6 +21,8 @@ namespace Swdm2.App.ViewModels;
 /// </summary>
 public sealed class DownloadsPageViewModel : ViewModelBase, IDisposable
 {
+    private readonly Action<DownloadTaskRowViewModel>? _openCompletion;
+    private bool _openingCompletion;
     private readonly IDownloadEventBus _bus;
     private readonly IDisposable? _subscription;
     private DownloadTaskRowViewModel? _selectedRow;
@@ -63,11 +64,14 @@ public sealed class DownloadsPageViewModel : ViewModelBase, IDisposable
     public ICommand ResumeSelectedCommand { get; }
     public ICommand RetrySelectedCommand { get; }
     public ICommand CancelSelectedCommand { get; }
+    /// <summary>仅用户请求时查看本页已完成任务的详情；总线完成通知不打开窗口。</summary>
+    public ICommand OpenCompletionCommand { get; }
 
     #endregion
 
-    public DownloadsPageViewModel(IDownloadEventBus bus)
+    public DownloadsPageViewModel(IDownloadEventBus bus, Action<DownloadTaskRowViewModel>? openCompletion = null)
     {
+        _openCompletion = openCompletion;
         _bus = bus ?? throw new ArgumentNullException(nameof(bus));
         _subscription = bus.Subscribe(OnSnapshotAsync);
 
@@ -79,15 +83,46 @@ public sealed class DownloadsPageViewModel : ViewModelBase, IDisposable
             () => _selectedRow?.RetryCommand.Execute(null), () => _selectedRow?.CanRetry ?? false);
         CancelSelectedCommand = new RelayCommand(
             () => _selectedRow?.CancelCommand.Execute(null), () => _selectedRow?.CanCancel ?? false);
+        OpenCompletionCommand = new RelayCommand(OpenCompletion, CanOpenCompletion);
+    }
+
+    private bool CanOpenCompletion(object? parameter) => !_openingCompletion && _openCompletion is not null
+        && parameter is DownloadTaskRowViewModel { IsCompleted: true } row
+        && Rows.Any(registered => ReferenceEquals(registered, row));
+
+    private void OpenCompletion(object? parameter)
+    {
+        // ICommand.Execute can also be called directly, bypassing a disabled button.
+        if (!CanOpenCompletion(parameter)) return;
+        _openingCompletion = true;
+        RefreshToolbar();
+        try { _openCompletion!((DownloadTaskRowViewModel)parameter!); }
+        finally
+        {
+            _openingCompletion = false;
+            RefreshToolbar();
+        }
     }
 
     /// <summary>行 VM 注册（入队即注册；同步刷新类别树+过滤）。</summary>
     public void RegisterRow(DownloadTaskRowViewModel row)
     {
         ArgumentNullException.ThrowIfNull(row);
-        Rows.Add(row);
-        RebuildCategories();
-        ApplyFilter();
+        void Register()
+        {
+            var registered = Rows.FirstOrDefault(r => r.Id == row.Id);
+            if (registered is null)
+            {
+                registered = row;
+                Rows.Add(row);
+                RebuildCategories();
+            }
+            // Providers can finish before the enqueue caller gets back to the UI thread.
+            if (_bus.GetLatest(row.Id) is { } latest) ApplySnapshot(registered, latest);
+        }
+        if (Application.Current is { } application && !application.Dispatcher.CheckAccess())
+            application.Dispatcher.Invoke(Register);
+        else Register();
     }
 
     /// <summary>类别树选中（TreeView SelectedItemChanged 路由）。</summary>
@@ -135,35 +170,20 @@ public sealed class DownloadsPageViewModel : ViewModelBase, IDisposable
         System.Windows.Input.CommandManager.InvalidateRequerySuggested();
     }
 
-    private async Task OnSnapshotAsync(ProgressSnapshot snapshot)
+    private Task OnSnapshotAsync(ProgressSnapshot snapshot)
     {
-        var row = Rows.FirstOrDefault(r => r.Id == snapshot.TaskId);
-        if (row is null)
-            return;
-
-        // 线程模型：总线投递在后台线程（Timer/ThreadPool)，UI 更新必须 marshal；
-        // 驱动/无 Application 上下文（WpfFact 无 Application.Current)直接执行=测试可测+真 App 仍走 Dispatcher。
-        if (Application.Current is not null)
-            Application.Current.Dispatcher.Invoke(() => ApplySnapshot(row, snapshot));
-        else
-            ApplySnapshot(row, snapshot);
-
-        if (snapshot.State == DownloadState.Completed)
+        void Update()
         {
-            Application.Current?.Dispatcher.Invoke(() =>
-            {
-                if (row.NotifiedComplete) return;
-                row.NotifiedComplete = true;
-                var dialog = new DownloadCompleteDialog
-                {
-                    TaskTitle = row.FileName,
-                    ProductPath = row.DestinationDirectory,
-                };
-                dialog.ShowDialog();
-            });
+            var row = Rows.FirstOrDefault(r => r.Id == snapshot.TaskId);
+            if (row is null) return;
+            // A throttled callback may have waited behind a newer sample or registration.
+            var latest = _bus.GetLatest(snapshot.TaskId) ?? snapshot;
+            ApplySnapshot(row, latest);
         }
-
-        await Task.CompletedTask;
+        if (Application.Current is { } application && !application.Dispatcher.CheckAccess())
+            return application.Dispatcher.InvokeAsync(Update).Task;
+        else Update();
+        return Task.CompletedTask;
     }
 
     /// <summary>应用快照到 UI 状态（Dispatcher 上下文内或驱动直执行）。</summary>
@@ -185,6 +205,10 @@ public sealed class DownloadsPageViewModel : ViewModelBase, IDisposable
         NotificationMessage = string.IsNullOrWhiteSpace(snapshot.Message)
             ? row.StateText : snapshot.Message;
         NotificationKind = MapNotificationKind(row, snapshot);
+        if (snapshot.State == DownloadState.Completed && !row.NotifiedComplete)
+        {
+            row.NotifiedComplete = true;
+        }
     }
 
     /// <summary>三档通知映射（Error>Warning>Success>Info 优先级）。</summary>

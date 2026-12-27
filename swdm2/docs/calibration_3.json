@@ -1,0 +1,252 @@
+{
+  "meta": {
+    "generated": "2026-10-09T13:30:32.8623416\u002B08:00",
+    "task": "SWDM 2.1 SN-8/RS-2 \u65B0\u95FB\u57DF\u4E09\u9636\u6BB5\u91CD\u6807\u5B9A\uFF08steam-net \u6CE2\u6B211\uFF09",
+    "bench": "tools/Swdm2.SnCalib\uFF08\u72EC\u7ACB\u63A7\u5236\u53F0\uFF0C\u4E0D\u5165 sln\uFF09",
+    "env": {
+      "exit_ip": "142.249.36.119",
+      "proxy": "http://127.0.0.1:7897 ",
+      "endpoint": "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=440\u0026count=1\u0026maxlength=100",
+      "headers": "SteamHttpHeaders 4-piece\uFF08\u4EA7\u54C1\u5E38\u91CF\u6E90\u5F15\u7528\uFF09"
+    },
+    "discipline": "\u7ECF\u9A8C\u590D\u9A8C\u7EAA\u5F8B\uFF1A\u53C2\u6570\u7C7B\u7ED3\u8BBA\u4E00\u5F8B\u6807\u300C\u5B9E\u6D4B\u6807\u5B9A\u503C\u300D\uFF1B\u5224\u636E=\u9519\u8BEF\u7387\u003C2% \u002B \u65E0 \u226510% \u589E\u76CA\u53D6\u6700\u5C0F\u6863\uFF1B\u5355\u51FA\u53E3 IP \u5355\u6B21\u8FD0\u884C",
+    "elapsed_sec": 7376.346172
+  },
+  "phaseA": {
+    "shots": 20,
+    "ok": 20,
+    "fail": 0,
+    "err_rate": "0.0%",
+    "avg_ms": 310.45,
+    "min_ms": 223,
+    "max_ms": 584,
+    "gap_min_ms": 224,
+    "gap_avg_ms": 375.5,
+    "statuses": "200"
+  },
+  "phaseB": [
+    {
+      "interval_ms": 50,
+      "total": 60,
+      "ok": 60,
+      "err_rate": "0.0%",
+      "avg_ms": 355.1,
+      "reps": [
+        {
+          "rep": 1,
+          "ok": 20,
+          "total": 20,
+          "err_rate": "0.0%",
+          "avg_ms": 423.85
+        },
+        {
+          "rep": 2,
+          "ok": 20,
+          "total": 20,
+          "err_rate": "0.0%",
+          "avg_ms": 307.25
+        },
+        {
+          "rep": 3,
+          "ok": 20,
+          "total": 20,
+          "err_rate": "0.0%",
+          "avg_ms": 334.2
+        }
+      ]
+    },
+    {
+      "interval_ms": 100,
+      "total": 60,
+      "ok": 60,
+      "err_rate": "0.0%",
+      "avg_ms": 417.65,
+      "reps": [
+        {
+          "rep": 1,
+          "ok": 20,
+          "total": 20,
+          "err_rate": "0.0%",
+          "avg_ms": 584.75
+        },
+        {
+          "rep": 2,
+          "ok": 20,
+          "total": 20,
+          "err_rate": "0.0%",
+          "avg_ms": 347.1
+        },
+        {
+          "rep": 3,
+          "ok": 20,
+          "total": 20,
+          "err_rate": "0.0%",
+          "avg_ms": 321.1
+        }
+      ]
+    },
+    {
+      "interval_ms": 250,
+      "total": 60,
+      "ok": 60,
+      "err_rate": "0.0%",
+      "avg_ms": 418.18333333333334,
+      "reps": [
+        {
+          "rep": 1,
+          "ok": 20,
+          "total": 20,
+          "err_rate": "0.0%",
+          "avg_ms": 649.5
+        },
+        {
+          "rep": 2,
+          "ok": 20,
+          "total": 20,
+          "err_rate": "0.0%",
+          "avg_ms": 309.85
+        },
+        {
+          "rep": 3,
+          "ok": 20,
+          "total": 20,
+          "err_rate": "0.0%",
+          "avg_ms": 295.2
+        }
+      ]
+    },
+    {
+      "interval_ms": 1000,
+      "total": 60,
+      "ok": 57,
+      "err_rate": "5.0%",
+      "avg_ms": 85701.48333333334,
+      "reps": [
+        {
+          "rep": 1,
+          "ok": 17,
+          "total": 20,
+          "err_rate": "15.0%",
+          "avg_ms": 256467.9
+        },
+        {
+          "rep": 2,
+          "ok": 20,
+          "total": 20,
+          "err_rate": "0.0%",
+          "avg_ms": 284.7
+        },
+        {
+          "rep": 3,
+          "ok": 20,
+          "total": 20,
+          "err_rate": "0.0%",
+          "avg_ms": 351.85
+        }
+      ]
+    }
+  ],
+  "phaseC": [
+    {
+      "Threshold": 3,
+      "CooldownSec": 15,
+      "Bucket": "sn-calib-3-15",
+      "OpenAfterFailures": true,
+      "RecoveryMsCycle1": 15010,
+      "HalfOpenAllowedCycle1": true,
+      "ClosedAfterHalfOpenSuccess": true,
+      "OpenRefail": true,
+      "RecoveryMsBeforeHalfFail": 15183,
+      "ReopenAfterHalfOpenFailure": true,
+      "RecoveryMsAfterRetimed": 15193,
+      "HalfOpenAllowedAfterRetimed": true,
+      "ClosedFinal": true,
+      "Pass": true
+    },
+    {
+      "Threshold": 3,
+      "CooldownSec": 30,
+      "Bucket": "sn-calib-3-30",
+      "OpenAfterFailures": true,
+      "RecoveryMsCycle1": 30011,
+      "HalfOpenAllowedCycle1": true,
+      "ClosedAfterHalfOpenSuccess": true,
+      "OpenRefail": true,
+      "RecoveryMsBeforeHalfFail": 30186,
+      "ReopenAfterHalfOpenFailure": true,
+      "RecoveryMsAfterRetimed": 30128,
+      "HalfOpenAllowedAfterRetimed": true,
+      "ClosedFinal": true,
+      "Pass": true
+    },
+    {
+      "Threshold": 3,
+      "CooldownSec": 60,
+      "Bucket": "sn-calib-3-60",
+      "OpenAfterFailures": true,
+      "RecoveryMsCycle1": 60165,
+      "HalfOpenAllowedCycle1": true,
+      "ClosedAfterHalfOpenSuccess": true,
+      "OpenRefail": true,
+      "RecoveryMsBeforeHalfFail": 60092,
+      "ReopenAfterHalfOpenFailure": true,
+      "RecoveryMsAfterRetimed": 60118,
+      "HalfOpenAllowedAfterRetimed": true,
+      "ClosedFinal": true,
+      "Pass": true
+    },
+    {
+      "Threshold": 5,
+      "CooldownSec": 15,
+      "Bucket": "sn-calib-5-15",
+      "OpenAfterFailures": true,
+      "RecoveryMsCycle1": 15012,
+      "HalfOpenAllowedCycle1": true,
+      "ClosedAfterHalfOpenSuccess": true,
+      "OpenRefail": true,
+      "RecoveryMsBeforeHalfFail": 15197,
+      "ReopenAfterHalfOpenFailure": true,
+      "RecoveryMsAfterRetimed": 15178,
+      "HalfOpenAllowedAfterRetimed": true,
+      "ClosedFinal": true,
+      "Pass": true
+    },
+    {
+      "Threshold": 5,
+      "CooldownSec": 30,
+      "Bucket": "sn-calib-5-30",
+      "OpenAfterFailures": true,
+      "RecoveryMsCycle1": 30151,
+      "HalfOpenAllowedCycle1": true,
+      "ClosedAfterHalfOpenSuccess": true,
+      "OpenRefail": true,
+      "RecoveryMsBeforeHalfFail": 30165,
+      "ReopenAfterHalfOpenFailure": true,
+      "RecoveryMsAfterRetimed": 30149,
+      "HalfOpenAllowedAfterRetimed": true,
+      "ClosedFinal": true,
+      "Pass": true
+    },
+    {
+      "Threshold": 5,
+      "CooldownSec": 60,
+      "Bucket": "sn-calib-5-60",
+      "OpenAfterFailures": true,
+      "RecoveryMsCycle1": 60128,
+      "HalfOpenAllowedCycle1": true,
+      "ClosedAfterHalfOpenSuccess": true,
+      "OpenRefail": true,
+      "RecoveryMsBeforeHalfFail": 60111,
+      "ReopenAfterHalfOpenFailure": true,
+      "RecoveryMsAfterRetimed": 60120,
+      "HalfOpenAllowedAfterRetimed": true,
+      "ClosedFinal": true,
+      "Pass": true
+    }
+  ],
+  "verdict_notes": [
+    "\u53C2\u6570\u7C7B\u7ED3\u8BBA\u4E00\u5F8B\u6807\u300C\u5B9E\u6D4B\u6807\u5B9A\u503C\u300D\uFF1B\u672C\u673A\u5355\u51FA\u53E3 IP \u5355\u6B21\u8FD0\u884C\uFF0C\u8DE8\u73AF\u5883\u987B\u590D\u6D4B\uFF08calibration_1 \u5C40\u9650\u7EAA\u5F8B\u540C\u6E90\uFF09",
+    "api \u57DF GetNewsForApp \u533F\u540D 200 \u57FA\u7EBF=Phase A\uFF1Bnews bucket \u8D77\u70B9\u5019\u9009\u53D6\u9519\u8BEF\u7387\u003C2% \u7684\u6700\u5C0F\u6863\uFF08\u5148\u95EE\u80FD\u5426\u66F4\u77ED/\u66F4\u5C0F\uFF09",
+    "Phase C=\u7EAF\u672C\u5730 CircuitBreaker \u884C\u4E3A\u9A8C\u8BC1\uFF08\u771F\u5B9E\u751F\u4EA7\u7C7B SystemTimeProvider\uFF09\uFF0C\u6062\u590D\u65F6\u95F4=\u51B7\u5374\u53C2\u6570\u7684\u884C\u4E3A\u5B9E\u6D4B\uFF0C\u975E\u7F51\u7EDC\u91CF"
+  ]
+}

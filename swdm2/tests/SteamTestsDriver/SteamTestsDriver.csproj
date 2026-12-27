@@ -14,4 +14,7 @@
     <ProjectReference Include="..\Swdm2.Steam.Tests\Swdm2.Steam.Tests.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\CoreTestsDriver\ReflectionTestRunner.cs" Link="ReflectionTestRunner.cs" />
+  </ItemGroup>
 </Project>

@@ -8,6 +8,7 @@ using Swdm2.App.ViewModels;
 using Swdm2.Core.Domain;
 using Swdm2.Core.Options;
 using Swdm2.Core.Paths;
+using Swdm2.UiTests;
 using Xunit;
 
 namespace Swdm2.UiTests.Tests.Browse;
@@ -65,7 +66,7 @@ public sealed class WorkshopBrowseD9Tests
     [WpfFact]
     public void Current_Game_Text_Responds_To_Bind_Immediately()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"swdm-d9-{Guid.NewGuid():N}");
+        var tempRoot = TestScratch.NewDir("swdm-d9-");
         Directory.CreateDirectory(tempRoot);
         try
         {

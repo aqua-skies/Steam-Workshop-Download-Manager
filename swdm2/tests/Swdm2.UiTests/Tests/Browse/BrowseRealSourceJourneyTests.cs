@@ -48,17 +48,15 @@ public sealed class BrowseRealSourceJourneyTests
         {
             var window = Retry.WhileNull(
                 () => automation.GetDesktop()
-                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell"))?.AsWindow(),
+                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell").And(cf.ByProcessId(app.ProcessId)))?.AsWindow(),
                 TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.2)).Result;
             Assert.NotNull(window);
             window!.Focus();
 
             // 导航浏览页（初始页=球体主页；导航后断言，不绑初始页=t63 教训）
-            var navBrowse = Retry.WhileNull(
-                () => UiTestHelpers.VisibleElement(window, "MainShell_Nav_BrowseButton"),
-                TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
-            Assert.NotNull(navBrowse);
-            navBrowse!.AsButton().Invoke();
+            // M-IA5 T3：顶栏 Browse 常驻钮已移除=球体默认卡→GameSelect 确认→
+            // GameHub 工坊分区主旅程链（UiTestHelpers.NavigateToWorkshopBrowse）
+            UiTestHelpers.NavigateToWorkshopBrowse(window);
 
             // 真源加载门：ItemList 在位（加载完成/失败均有横幅语义可判）
             var itemList = Retry.WhileNull(

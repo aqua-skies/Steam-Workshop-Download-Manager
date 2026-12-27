@@ -138,7 +138,9 @@ public sealed class CommunityPageSource : ICommunitySource
 
         var item = new WorkshopItem(id, appId, title)
         {
+            IsCollection = CommunityHtmlParser.TryParseIsCollection(html, id, appId),
             Creator = CommunityHtmlParser.TryParseCreator(html),
+            Description = CommunityHtmlParser.TryParseDescription(html),
             PreviewUrl = CommunityHtmlParser.TryParsePreview(html),
         };
         return Result<WorkshopItem, SteamError>.Ok(item);

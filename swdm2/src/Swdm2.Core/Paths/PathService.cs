@@ -8,7 +8,8 @@ namespace Swdm2.Core.Paths;
 /// 检测规则（启动时一次）：
 /// 1. 显式覆盖（自定义 Root/测试注入）优先；
 /// 2. exe 同级存在便携标记文件 <c>swdm2.portable</c> → Portable；
-/// 3. 其余 → Installed（Velopack 安装位置可迁移，数据独立于 exe）。
+/// 3. 标准 Velopack portable 根标记与 current 布局完整 → Portable，数据置于 current 外；
+/// 4. 其余 → Installed（Velopack 安装位置可迁移，数据独立于 exe）。
 /// </summary>
 public sealed class PathService : IPathService
 {
@@ -20,7 +21,7 @@ public sealed class PathService : IPathService
 
     public PathMode Mode { get; }
 
-    public string SteamCmdDirectory => Path.Combine(Root, "steamcmd");
+    public string SteamCmdDirectory { get; }
 
     public string LogDirectory => Path.Combine(Root, "logs");
 
@@ -29,21 +30,36 @@ public sealed class PathService : IPathService
     /// <summary>凭据文件：<c>&lt;Root&gt;/credentials.bin</c>（DPAPI 密文，D1.4）。</summary>
     public string CredentialsFile => Path.Combine(Root, "credentials.bin");
 
-    public PathService(PathMode mode, string? rootOverride = null)
+    public PathService(PathMode mode, string? rootOverride = null, string? steamCmdDirectoryOverride = null)
     {
         Mode = mode;
         Root = NormalizeRoot(rootOverride ?? GetDefaultRoot(mode));
+        SteamCmdDirectory = string.IsNullOrWhiteSpace(steamCmdDirectoryOverride)
+            ? Path.Combine(Root, "steamcmd") : NormalizeRoot(steamCmdDirectoryOverride);
     }
 
-    /// <summary>按 exe 同级便携标记自动检测模式（App 启动入口使用）。</summary>
+    /// <summary>按 flat 标记或完整 Velopack portable 布局自动检测（App 启动入口）。</summary>
     public static PathService Detect(string? rootOverride = null)
+        => DetectAt(AppContext.BaseDirectory, rootOverride);
+
+    internal static PathService DetectAt(string executableDirectory, string? rootOverride = null)
     {
         if (rootOverride is not null)
             return new PathService(PathMode.Portable, rootOverride);
 
-        var exeDir = AppContext.BaseDirectory;
-        var markerExists = File.Exists(Path.Combine(exeDir, PortableMarkerFileName));
-        return new PathService(markerExists ? PathMode.Portable : PathMode.Installed);
+        var exeDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(executableDirectory));
+        if (File.Exists(Path.Combine(exeDir, PortableMarkerFileName)))
+            return new PathService(PathMode.Portable, exeDir);
+
+        var parent = Directory.GetParent(exeDir)?.FullName;
+        if (string.Equals(Path.GetFileName(exeDir), "current", StringComparison.OrdinalIgnoreCase)
+            && File.Exists(Path.Combine(exeDir, "sq.version"))
+            && parent is not null
+            && File.Exists(Path.Combine(parent, ".portable"))
+            && File.Exists(Path.Combine(parent, "Update.exe")))
+            return new PathService(PathMode.Portable, parent);
+
+        return new PathService(PathMode.Installed);
     }
 
     public string WorkshopContent(AppId app)
@@ -65,7 +81,7 @@ public sealed class PathService : IPathService
 
     private static string GetDefaultRoot(PathMode mode) => mode switch
     {
-        PathMode.Portable => AppContext.BaseDirectory, // C3：exe 同级，可整目录迁移
+        PathMode.Portable => AppContext.BaseDirectory, // Explicit constructor defaults to flat layout; Detect supplies the ZIP root.
         PathMode.Installed => Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), AppFolderName),
         _ => throw new ArgumentOutOfRangeException(nameof(mode)),

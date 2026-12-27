@@ -1,6 +1,8 @@
+﻿using System.IO;
 using System.Collections.ObjectModel;
 using System.Windows.Input;
 using Swdm2.App.Community;
+using Swdm2.App.Logging;
 using Swdm2.Core.Domain;
 using Swdm2.Core.Paths;
 using Swdm2.Core.Results;
@@ -47,7 +49,8 @@ public sealed class ModDetailPageViewModel : ViewModelBase
     // ---- 真详情状态（D5.6) ----
     private WorkshopItem? _item;
     private bool _isLoading;
-    private string _errorMessage = string.Empty;
+    private string _errorMessage = "请先选择工坊物品并加载详情。";
+    private bool _isEnqueuing;
     private string _descriptionSource = "未加载";
     private string _creatorSource = "未加载";
     private string _previewSource = "未加载";
@@ -66,11 +69,12 @@ public sealed class ModDetailPageViewModel : ViewModelBase
                 RaisePropertyChanged(nameof(ItemCreator));
                 RaisePropertyChanged(nameof(ItemDescription));
                 RaisePropertyChanged(nameof(IsSampleMode));
+                CommandManager.InvalidateRequerySuggested();
             }
         }
     }
 
-    /// <summary>当前关联的工坊物品 id（Browse 项点击传入；null=示例/默认兜底）。</summary>
+    /// <summary>当前关联的工坊物品 id（Browse 项点击传入；null=尚未选择物品）。</summary>
     public PublishedFileId? CurrentId
     {
         get => _currentId;
@@ -82,16 +86,19 @@ public sealed class ModDetailPageViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// 示例数据态（D5.20b 用户反馈"详情通篇编号 sample"整改）:
-    /// true=未关联真实物品 id 且未加载成功=页面显示示例兜底（标题/依赖为 ctor 样本）。
-    /// banner 显式标注"示例"，真实 id 一经传入立即转 false。
+    /// 未选择物品态，保留 IsSampleMode 名称兼容既有绑定与调用。
+    /// true=未关联真实物品 id 且尚未加载成功，页面显示选择提示。
+    /// 真实 id 一经传入立即转 false。
     /// </summary>
     public bool IsSampleMode => Item is null && CurrentId is null;
 
     public bool IsLoading
     {
         get => _isLoading;
-        private set => SetProperty(ref _isLoading, value);
+        private set
+        {
+            if (SetProperty(ref _isLoading, value)) CommandManager.InvalidateRequerySuggested();
+        }
     }
 
     /// <summary>整页错误信息（加载失败时非空；空串=无错误）。诚实降级主通道。</summary>
@@ -189,18 +196,36 @@ public sealed class ModDetailPageViewModel : ViewModelBase
         _community = community;
         _comments = comments;
 
-        Title = "示例 mod · Workshop Download Demo";
-        Dependencies = new List<string> { "前置依赖示例 A", "前置依赖示例 B" };
+        Title = "请选择工坊物品";
+        Dependencies = Array.Empty<string>();
 
-        DownloadCommand = new RelayCommand(async () => await DownloadAsync(), () => true);
+        DownloadCommand = new RelayCommand(async () => await DownloadAsync(), () => CanDownload);
         ReloadCommand = new RelayCommand(async () => await LoadDetailAsync(),
             () => !IsLoading);
     }
 
+    public bool CanDownload => !IsLoading && !_isEnqueuing
+        && Item is { AppId: not null } item && CurrentId == item.Id;
+
     /// <summary>加载详情（API→社区回退→评论；失败=整页错误态）。</summary>
-    /// <param name="id">要加载的工坊物品 id（默认=当前关联 id 或示例物品 17906)。</param>
+    /// <param name="id">要加载的工坊物品 id（默认=当前关联 id；无关联时拒绝请求)。</param>
     public async Task LoadDetailAsync(ulong? id = null)
     {
+        if (IsLoading) return;
+        Item = null;
+        DependencyRows.Clear();
+        Conflicts.Clear();
+        Comments.Clear();
+        if (id.HasValue)
+        {
+            if (id.Value == 0) { ErrorMessage = "工坊物品 ID 无效。"; return; }
+            CurrentId = new PublishedFileId(id.Value);
+        }
+        if (CurrentId is null)
+        {
+            ErrorMessage = "请先选择工坊物品并加载详情。";
+            return;
+        }
         if (_api is null)
         {
             ErrorMessage = "元数据源未装配（API 通道缺失）";
@@ -210,16 +235,12 @@ public sealed class ModDetailPageViewModel : ViewModelBase
         ErrorMessage = string.Empty;
         try
         {
-            // D5.20b:显式 id→关联（转非示例态）；未传=当前 id 或示例兜底
-            if (id.HasValue)
-                CurrentId = new PublishedFileId(id.Value);
-            var pubId = CurrentId ?? new PublishedFileId(17906UL);
+            var pubId = CurrentId;
             var apiResult = await _api.GetPublishedFileDetailsAsync(pubId)
                 .ConfigureAwait(true);
             if (!apiResult.IsOk || apiResult.Value is null)
             {
-                // D10.1/t70 断点②：匿名 IPublishedFileService 401=API 死路（实测）→
-                // 社区详情页整体回退（同 CommunityWorkshopBrowseSource 浏览真源）；
+                // 元数据 API 失败时，社区详情页整体回退（同浏览真源）；
                 // 社区也失败=双原因合计错误态（不静默不 sample 兜底标题)
                 if (_community is null)
                 {
@@ -233,6 +254,7 @@ public sealed class ModDetailPageViewModel : ViewModelBase
                     return;
                 }
                 var c = communityResult.Value;
+                if (!ValidateMetadata(c, pubId)) return;
                 Item = c;
                 DescriptionSource = string.IsNullOrEmpty(c.Description) ? "字段缺失" : "社区回退";
                 CreatorSource = string.IsNullOrEmpty(c.Creator) ? "字段缺失" : "社区回退";
@@ -244,10 +266,12 @@ public sealed class ModDetailPageViewModel : ViewModelBase
             }
 
             var item = apiResult.Value;
+            if (!ValidateMetadata(item, pubId)) return;
             Item = item;
 
             // 验收①:依赖来自 API(required_items 直显）
-            DependenciesSource = item.Dependencies.Count > 0 ? "API" : "API（无前置）";
+            DependenciesSource = item.Dependencies.Count > 0 ? "API"
+                : item.DependenciesKnown ? "API（无前置）" : "API（未提供依赖）";
             DependencyRows.Clear();
             foreach (var dep in item.Dependencies)
                 DependencyRows.Add(new DependsRow(dep));
@@ -281,8 +305,9 @@ public sealed class ModDetailPageViewModel : ViewModelBase
                             ? "社区回退" : PreviewSource;
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
+                    SwdmLogging.Warning(ex, "ModDetailCommunityFallback");
                     // 社区回退异常=不覆盖主数据（来源保持"字段缺失"诚实）
                 }
             }
@@ -299,6 +324,7 @@ public sealed class ModDetailPageViewModel : ViewModelBase
         }
         catch (Exception ex)
         {
+            SwdmLogging.Warning(ex, "ModDetailLoad");
             ErrorMessage = $"详情加载异常：{ex.GetType().Name}";
         }
         finally
@@ -349,8 +375,9 @@ public sealed class ModDetailPageViewModel : ViewModelBase
                     }
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                SwdmLogging.Warning(ex, "ModDetailDependencyCheck");
                 // 循环检测网络失败=不阻塞展示（主依赖已显）
             }
         }
@@ -364,7 +391,6 @@ public sealed class ModDetailPageViewModel : ViewModelBase
     public async Task TryLoadAsync(PublishedFileId id)
     {
         ArgumentNullException.ThrowIfNull(id);
-        CurrentId = id; // 立即转非示例态（banner 消失）
         await LoadDetailAsync(id.Value).ConfigureAwait(true);
     }
 
@@ -398,35 +424,66 @@ public sealed class ModDetailPageViewModel : ViewModelBase
                 ? $"{Comments.Count} 条评论"
                 : "暂无评论";
         }
-        catch
+        catch (Exception ex)
         {
+            SwdmLogging.Warning(ex, "ModDetailComments");
             CommentsStatus = "评论区加载失败";
         }
     }
 
-    private async Task DownloadAsync()
+    private bool ValidateMetadata(WorkshopItem item, PublishedFileId expected)
     {
-        // 优先加载到的真实物品；未加载=示例物品（D3.5b 契约不变）
-        var app = Item?.AppId ?? new AppId(4000);
-        var title = Item?.Title ?? Title;
-        var item = new WorkshopItem(Item?.Id ?? new PublishedFileId(17906), app, title)
+        if (item.Id != expected)
         {
-            FileSize = Item?.FileSize, // 总字节未知时 null → UI 诚实 N/A（D3.2 契约）
-        };
-
-        var task = new DownloadTask(DownloadTaskId.New(), item, app, _paths.WorkshopContent(app))
+            ErrorMessage = "详情加载失败：返回的工坊物品 ID 与所选物品不一致。";
+            return false;
+        }
+        if (item.AppId is null)
         {
-            Provider = DownloadProvider.SteamCmd, // D3.5 链路由
-            TotalBytes = item.FileSize,
-        };
+            ErrorMessage = "详情缺少所属游戏 AppId，无法下载，请重试。";
+            return false;
+        }
+        return true;
+    }
 
-        await _queue.EnqueueAsync(task).ConfigureAwait(false);
-
-        // 行注册（UI 线程：ObservableCollection.Add)
-        var row = new DownloadTaskRowViewModel(task, _provider, _scheduler);
-        System.Windows.Application.Current?.Dispatcher.Invoke(() => _downloads.RegisterRow(row));
-
-        _navigateToDownloads?.Invoke();
+    public async Task DownloadAsync()
+    {
+        if (!CanDownload)
+        {
+            ErrorMessage = "无法下载：请先成功加载所选物品及所属游戏元数据。";
+            return;
+        }
+        var item = Item!;
+        var app = item.AppId!;
+        _isEnqueuing = true;
+        CommandManager.InvalidateRequerySuggested();
+        try
+        {
+            var task = new DownloadTask(DownloadTaskId.New(), item, app,
+                Path.Combine(_paths.WorkshopContent(app), item.Id.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+            {
+                Provider = DownloadProvider.SteamCmd,
+                TotalBytes = item.FileSize,
+            };
+            // Preserve the UI context for row registration and navigation.
+            await _queue.EnqueueAsync(task);
+            _downloads.RegisterRow(new DownloadTaskRowViewModel(task, _provider, _scheduler));
+            ErrorMessage = string.Empty;
+            _navigateToDownloads?.Invoke();
+        }
+        catch (OperationCanceledException)
+        {
+            ErrorMessage = "加入下载队列已取消。";
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"无法加入下载队列：{ex.GetType().Name}（{ex.Message}）";
+        }
+        finally
+        {
+            _isEnqueuing = false;
+            CommandManager.InvalidateRequerySuggested();
+        }
     }
 
     /// <summary>依赖行（id 直显；t2 §2.5 页面语义）。</summary>

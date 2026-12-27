@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using FlaUI.Core;
@@ -44,20 +44,31 @@ public sealed class GameSelectJourneySmokeTests
         {
             var window = Retry.WhileNull(
                 () => automation.GetDesktop()
-                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell"))?.AsWindow(),
+                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell").And(cf.ByProcessId(app.ProcessId)))?.AsWindow(),
                 TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.2)).Result;
             Assert.NotNull(window);
             window!.Focus();
 
-            // Layer 1:导航契约（D5.4 新增 MainShell_Nav_GameSelectButton)
+            // Explicit selection route: the empty card exposes ChooseGame; a bound
+            // card downloads straight to GameHub, whose SwitchGame opens selection.
             var navGameSelect = Retry.WhileNull(
-                () => UiTestHelpers.VisibleElement(window, "MainShell_Nav_GameSelectButton"),
+                () => UiTestHelpers.VisibleElement(window, "DefaultGameCard_ChooseGameLink")
+                    ?? UiTestHelpers.VisibleElement(window, "DefaultGameCard_DownloadModButton"),
                 TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
             Assert.NotNull(navGameSelect);
 
             // 导航到游戏选择页（InvokePattern 命令链口径=前台锁吞物理点击/Enter 的
             // 沙箱兜底，t63 沉淀同族；真实用户点击/Enter=最终证据，桌面通道复跑）。
-            navGameSelect!.AsButton().Invoke();
+            var enteredBoundHub = navGameSelect!.AutomationId == "DefaultGameCard_DownloadModButton";
+            navGameSelect.AsButton().Invoke();
+            if (enteredBoundHub)
+            {
+                var switchGame = Retry.WhileNull(
+                    () => UiTestHelpers.VisibleElement(window, "WorkshopBrowsePage_SwitchGameButton"),
+                    TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
+                Assert.NotNull(switchGame);
+                switchGame!.AsButton().Invoke();
+            }
 
             // 页面契约（Layer 1):搜索框/状态/列表/确认钮在位
             var searchBox = Retry.WhileNull(
@@ -128,17 +139,19 @@ public sealed class GameSelectJourneySmokeTests
             Assert.NotNull(hint);
             Assert.Contains("候选", hint!.Name);
 
-            // Enter 确认→回详情页（PageNavigationService 110→30ms+动画）
+            // Enter 确认→GameHubPage（M-IA2 确认链改向=新链终点 L1 游戏主页；
+            // PageNavigationService 110→30ms+动画）
             Keyboard.Press(VirtualKeyShort.RETURN); Keyboard.Release(VirtualKeyShort.RETURN);
-            var detail = Retry.WhileNull(
-                () => UiTestHelpers.VisibleElement(window, "ModDetailPage_TitleText"),
+            var hub = Retry.WhileNull(
+                () => UiTestHelpers.VisibleElement(window, "GameHubPage_TitleText"),
                 TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
-            Assert.NotNull(detail);
+            Assert.NotNull(hub);
 
             // 反向命中：英→中（"Don't Starve" 同样命中同一游戏）
             searchBox = UiTestHelpers.VisibleElement(window, "GameSelectPage_SearchBox");
-            // 回到游戏选择页（返回栈/导航）
-            var navAgain = UiTestHelpers.VisibleElement(window, "MainShell_Nav_GameSelectButton");
+            // 回到游戏选择页（M-IA5 T3 后=返回钮 Back 栈弹回，GameHub→GameSelect）
+            var navAgain = UiTestHelpers.VisibleElement(window, "MainShell_Nav_BackButton");
+            Assert.NotNull(navAgain);
             navAgain!.Focus();
             Keyboard.Press(VirtualKeyShort.RETURN); Keyboard.Release(VirtualKeyShort.RETURN);
             searchBox = Retry.WhileNull(
@@ -159,7 +172,7 @@ public sealed class GameSelectJourneySmokeTests
             var path = Path.Combine(
                 Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "TestArtifacts")),
                 $"fail_{nameof(Journey_2_Game_Select_Bilingual_Hit)}.png");
-            try { FlaUI.Core.Capturing.Capture.MainScreen().ToFile(path); } catch { }
+            try { Swdm2.UiTests.OwnedWindowFailureCapture.Save(path); } catch { }
             throw;
         }
         finally

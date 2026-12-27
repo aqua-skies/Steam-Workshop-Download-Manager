@@ -27,6 +27,21 @@ public partial class WorkshopBrowsePage
     public WorkshopBrowsePage()
     {
         InitializeComponent();
+        SizeChanged += (_, _) => UpdateFilterLayout();
+        Loaded += (_, _) =>
+        {
+            StandaloneGameHeader.Visibility = Visibility.Visible;
+            System.Windows.Automation.AutomationProperties.SetAutomationId(StandaloneGameLabel, "WorkshopBrowsePage_CurrentGameLabel");
+            System.Windows.Automation.AutomationProperties.SetAutomationId(StandaloneSwitchButton, "WorkshopBrowsePage_SwitchGameButton");
+            for (DependencyObject? parent = this; parent is not null; parent = VisualTreeHelper.GetParent(parent))
+                if (parent is GameHubPage)
+                {
+                    StandaloneGameHeader.Visibility = Visibility.Collapsed;
+                    System.Windows.Automation.AutomationProperties.SetAutomationId(StandaloneGameLabel, "WorkshopStandalone_CurrentGameLabel");
+                    System.Windows.Automation.AutomationProperties.SetAutomationId(StandaloneSwitchButton, "WorkshopStandalone_SwitchGameButton");
+                    break;
+                }
+        };
         // t68(D9.2):SampleData 兜底删除=空起步（生产路径由 MainShellVM 注入真源 VM;
         // 设计器/headless 无注入=空 VM 不造假；虚拟化测试显式注入合成源）
         if (DataContext is null)
@@ -34,6 +49,17 @@ public partial class WorkshopBrowsePage
         CompositionTarget.Rendering += OnRendering;
         Unloaded += Page_Unloaded;
         ItemList.ItemContainerGenerator.ItemsChanged += (_, _) => UpdateGeneratedCount();
+    }
+
+    private void FilterOptions_Changed(object sender, RoutedEventArgs e) => UpdateFilterLayout();
+
+    private void UpdateFilterLayout()
+    {
+        if (AdvancedFilters is null || FilterOptionsToggle is null) return;
+        var compact = ActualHeight > 0 && ActualHeight < 340;
+        FilterOptionsToggle.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+        AdvancedFilters.Visibility = !compact || FilterOptionsToggle.IsChecked == true
+            ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>构造后/导航进入时打开帧计数窗口（沙箱降级门兼容）。</summary>

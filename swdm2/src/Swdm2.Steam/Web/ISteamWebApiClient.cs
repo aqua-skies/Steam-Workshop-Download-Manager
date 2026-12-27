@@ -32,6 +32,8 @@ public interface IStoreSearchClient
 /// <summary>与 <see cref="ISteamWebApiClient"/> 联用的可选可达性门（D2.2 契约）。</summary>
 public interface IConnectivityGate
 {
-    /// <summary>Api 端点是否可达（Unreachable=true 时调用方应直接返回 Network 失败，不发出请求）。</summary>
+    /// <summary>Api 未验证可达时直接返回 Network，不发出请求。</summary>
     bool IsApiUnreachable { get; }
+    /// <summary>Store 独立端点门；旧测试门沿用原先单布尔契约。</summary>
+    bool IsStoreUnreachable => IsApiUnreachable;
 }

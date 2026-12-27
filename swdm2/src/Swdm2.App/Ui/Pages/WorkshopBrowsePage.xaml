@@ -28,7 +28,7 @@
       _ItemList/_Item 模板/_PrevPage/_NextPage/_PageLabel/_ItemCountLabel
     - 颜色一律 DynamicResource swdm-*（t2 §1.4 不变量）
     -->
-    <Grid Margin="12,10">
+    <Grid>
         <Grid.RowDefinitions>
             <!-- D9.1(t67):顶栏=当前游戏+切换钮；示例数据标注条占独立行 -->
             <RowDefinition Height="Auto"/>
@@ -39,12 +39,12 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <!-- D9.1(t67) 顶栏：当前游戏名 + 切换钮（用户"免点出去切换"） -->
-        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,8">
-            <TextBlock VerticalAlignment="Center" FontSize="13"
+        <StackPanel x:Name="StandaloneGameHeader" Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,8">
+            <TextBlock x:Name="StandaloneGameLabel" VerticalAlignment="Center" FontSize="13"
                        Foreground="{DynamicResource swdm-TextPrimaryBrush}"
                        AutomationProperties.AutomationId="WorkshopBrowsePage_CurrentGameLabel"
                        Text="{Binding CurrentGameText}"/>
-            <Button Content="切换" Margin="10,0,0,0" Padding="12,4"
+            <Button x:Name="StandaloneSwitchButton" Content="切换" Margin="10,0,0,0" Padding="12,4"
                     AutomationProperties.AutomationId="WorkshopBrowsePage_SwitchGameButton"
                     Foreground="{DynamicResource swdm-TextOnAccentBrush}"
                     Background="{DynamicResource swdm-Accent500Brush}"
@@ -65,36 +65,69 @@
                 Background="{DynamicResource swdm-Danger100Brush}"
                 BorderBrush="{DynamicResource swdm-Danger500Brush}" BorderThickness="1"
                 Visibility="{Binding HasError, Converter={StaticResource swdm-BoolToVisibility}}">
-            <TextBlock FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap"
+            <DockPanel>
+                <Button Style="{DynamicResource swdm-ButtonStyle}" Content="重试" DockPanel.Dock="Right" Margin="12,0,0,0" Padding="12,4"
+                        AutomationProperties.AutomationId="WorkshopBrowsePage_RetryButton"
+                        Command="{Binding RetryCommand}"/>
+                <TextBlock FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap"
                        Foreground="{DynamicResource swdm-Danger500Brush}"
                        AutomationProperties.AutomationId="WorkshopBrowsePage_ErrorBanner"
                        Text="{Binding ErrorMessage}"/>
+            </DockPanel>
         </Border>
         <!-- 筛选条 -->
-        <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,8">
-            <TextBox x:Name="SearchBox" Width="220" Padding="6,4"
+        <Grid Grid.Row="2" Margin="0,0,0,8">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="120"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,8,0">
+                <TextBlock Text="搜索当前列表" FontSize="12" Margin="0,0,0,3" Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
+            <TextBox x:Name="SearchBox" Height="32" MinHeight="32" Style="{DynamicResource swdm-InputStyle}"
                      AutomationProperties.AutomationId="WorkshopBrowsePage_SearchBox"
                      Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged, Delay=150}"/>
-            <ComboBox x:Name="TagCombo" Width="120" Margin="8,0,0,0"
+            </StackPanel>
+            <StackPanel Grid.Column="1">
+                <TextBlock Text="标签" FontSize="12" Margin="0,0,0,3" Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
+            <ComboBox x:Name="TagCombo" Height="32" MinHeight="32" Style="{DynamicResource swdm-ComboStyle}"
                       AutomationProperties.AutomationId="WorkshopBrowsePage_TagCombo"
                       ItemsSource="{Binding TagOptions}" SelectedItem="{Binding SelectedTag, Mode=TwoWay}"/>
-            <ComboBox x:Name="SortCombo" Width="140" Margin="8,0,0,0"
+            </StackPanel>
+            <CheckBox x:Name="FilterOptionsToggle" Grid.Column="2" Content="更多筛选" Margin="12,16,0,0" Height="32" MinHeight="32"
+                      Visibility="Collapsed" VerticalAlignment="Center" Checked="FilterOptions_Changed" Unchecked="FilterOptions_Changed"
+                      AutomationProperties.AutomationId="WorkshopBrowsePage_AdvancedFiltersToggle"
+                      Foreground="{DynamicResource swdm-TextPrimaryBrush}"/>
+            </Grid>
+            <Grid x:Name="AdvancedFilters" Grid.Row="1" Margin="0,6,0,0">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="140"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,8,0">
+                <TextBlock Text="作者" FontSize="12" Margin="0,0,0,3" Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
+                <TextBox x:Name="AuthorBox" Height="32" MinHeight="32" Style="{DynamicResource swdm-InputStyle}"
+                         AutomationProperties.AutomationId="WorkshopBrowsePage_AuthorBox"
+                         Text="{Binding AuthorFilter, UpdateSourceTrigger=PropertyChanged}"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1">
+                <TextBlock Text="排序" FontSize="12" Margin="0,0,0,3" Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
+            <ComboBox x:Name="SortCombo" Height="32" MinHeight="32" Style="{DynamicResource swdm-ComboStyle}"
                       AutomationProperties.AutomationId="WorkshopBrowsePage_SortCombo"
-                      SelectedIndex="{Binding SortKeyAsIndex, Mode=TwoWay}"/>
-            <CheckBox x:Name="SortDescCheck" Content="降序" Margin="8,0,0,0" VerticalAlignment="Center"
+                      SelectedIndex="{Binding SortKeyAsIndex, Mode=TwoWay}">
+                <ComboBoxItem Content="名称"/>
+                <ComboBoxItem Content="订阅热度"/>
+                <ComboBoxItem Content="更新时间"/>
+            </ComboBox>
+            </StackPanel>
+            <CheckBox x:Name="SortDescCheck" Grid.Column="2" Content="降序" Margin="12,16,12,0" VerticalAlignment="Center"
+                      Foreground="{DynamicResource swdm-TextPrimaryBrush}"
                       IsChecked="{Binding SortDescending}"/>
-            <TextBox x:Name="AuthorBox" Width="140" Margin="8,0,0,0" Padding="6,4"
-                     AutomationProperties.AutomationId="WorkshopBrowsePage_AuthorBox"
-                     Text="{Binding AuthorFilter, UpdateSourceTrigger=PropertyChanged}"/>
-            <Button Content="重置" Margin="8,0,0,0" Padding="10,4"
+            <Button Grid.Column="3" Content="重置" Margin="0,16,0,0" Height="32" MinHeight="32" Style="{DynamicResource swdm-ButtonStyle}"
+                    AutomationProperties.AutomationId="WorkshopBrowsePage_ResetButton"
                     Foreground="{DynamicResource swdm-TextPrimaryBrush}"
                     Command="{Binding ResetFiltersCommand}"/>
-        </StackPanel>
+            </Grid>
+        </Grid>
         <!-- 分页大小条 -->
-        <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,0,0,8">
+        <StackPanel x:Name="PagingSummary" Grid.Row="5" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,6,0,0" HorizontalAlignment="Left">
             <TextBlock Text="每页:" VerticalAlignment="Center"
                        Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
-            <ComboBox x:Name="PageSizeCombo" Width="90" Margin="6,0,0,0"
+            <ComboBox x:Name="PageSizeCombo" Width="76" Height="32" MinHeight="32" Margin="6,0,0,0" Style="{DynamicResource swdm-ComboStyle}"
                       AutomationProperties.AutomationId="WorkshopBrowsePage_PageSizeCombo"
                       SelectedIndex="{Binding PageSizeAsIndex, Mode=TwoWay}">
                 <ComboBoxItem Content="50"/>
@@ -126,27 +159,27 @@
                 <Style TargetType="ListBoxItem">
                     <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
                     <Setter Property="Padding" Value="0"/>
-                    <Setter Property="Margin" Value="0,0,0,8"/>
+                    <Setter Property="Margin" Value="0,0,0,2"/>
                     <Setter Property="AutomationProperties.AutomationId" Value="WorkshopBrowsePage_Item"/>
                 </Style>
             </ListBox.ItemContainerStyle>
             <ListBox.ItemTemplate>
                 <DataTemplate DataType="{x:Type vm:WorkshopBrowseItem}">
                     <Border Background="{DynamicResource swdm-SurfaceCardBrush}"
-                            CornerRadius="6" Padding="12,10">
+                            CornerRadius="8" Padding="10,6" MinHeight="68">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <!-- D9.1(t67):缩略图槽位（无图=占位灰底，别空着） -->
-                                <ColumnDefinition Width="56"/>
+                                <ColumnDefinition Width="68"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                                 <!-- D5.20b(t63):条目级动作列（详情/下载实物钮） -->
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <!-- D9.1(t67) 图标缩略图槽位：真实 PreviewImageUrl→Image;空=占位 -->
-                            <Grid Grid.Column="0" Width="48" Height="48" Margin="0,0,10,0"
+                            <Grid Grid.Column="0" Width="56" Height="56" Margin="0,0,12,0"
                                   VerticalAlignment="Center">
-                                <Image Source="{Binding PreviewImageUrl}" Stretch="UniformToFill"
+                                <Image Source="{Binding RenderablePreviewUrl}" Stretch="UniformToFill"
                                        Visibility="{Binding HasPreview, Converter={StaticResource swdm-BoolToVisibility}}"/>
                                 <Border CornerRadius="6"
                                         Background="{DynamicResource swdm-SurfaceCardHoverBrush}"
@@ -166,17 +199,17 @@
                                 <TextBlock Margin="0,4,0,0" FontSize="12"
                                            Foreground="{DynamicResource swdm-TextSecondaryBrush}"
                                            Text="{Binding CategorySubtitle}"/>
-                                <TextBlock Margin="0,2,0,0" FontSize="11"
+                                <TextBlock Margin="0,2,0,0" FontSize="12"
                                            Foreground="{DynamicResource swdm-TextTertiaryBrush}"
                                            Text="{Binding Author}"/>
                             </StackPanel>
                             <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="12,0,0,0">
                                 <TextBlock HorizontalAlignment="Right"
                                            Foreground="{DynamicResource swdm-TextPrimaryBrush}"
-                                           Text="{Binding Subscribers, StringFormat={}{0:N0} 订阅}"/>
-                                <TextBlock Margin="0,4,0,0" HorizontalAlignment="Right" FontSize="11"
+                                           Text="{Binding SubscribersText}"/>
+                                <TextBlock Margin="0,4,0,0" HorizontalAlignment="Right" FontSize="12"
                                            Foreground="{DynamicResource swdm-TextTertiaryBrush}"
-                                           Text="{Binding UpdatedAt, StringFormat={}{0:yyyy-MM-dd}}"/>
+                                           Text="{Binding UpdatedAtText}"/>
                             </StackPanel>
                             <!--
                               D5.20b(t63) 条目动作钮：
@@ -186,13 +219,11 @@
                             -->
                             <StackPanel Grid.Column="3" Orientation="Horizontal"
                                         VerticalAlignment="Center" Margin="12,0,0,0">
-                                <Button Content="详情" Padding="12,5" Margin="0,0,8,0"
+                                <Button Content="详情" Style="{DynamicResource swdm-ButtonStyle}" Padding="12,5" Margin="0,0,8,0"
                                         AutomationProperties.AutomationId="WorkshopBrowsePage_Item_DetailButton"
-                                        Foreground="{DynamicResource swdm-TextOnAccentBrush}"
-                                        Background="{DynamicResource swdm-Accent500Brush}"
                                         Command="{Binding DataContext.OpenItemDetailCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
                                         CommandParameter="{Binding}"/>
-                                <Button Content="⬇ 下载" Padding="12,5"
+                                <Button Content="⬇ 下载" Style="{DynamicResource swdm-PrimaryButtonStyle}" Padding="12,5"
                                         AutomationProperties.AutomationId="WorkshopBrowsePage_Item_DownloadButton"
                                         Foreground="{DynamicResource swdm-TextOnAccentBrush}"
                                         Background="{DynamicResource swdm-Accent500Brush}"
@@ -205,8 +236,8 @@
             </ListBox.ItemTemplate>
         </ListBox>
         <!-- 分页栏 -->
-        <StackPanel Grid.Row="5" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
-            <Button x:Name="PrevPage" Content="‹ 上一页" Padding="12,5"
+        <StackPanel Grid.Row="5" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
+            <Button x:Name="PrevPage" Content="‹ 上一页" Padding="12,5" Height="32" MinHeight="32" Style="{DynamicResource swdm-ButtonStyle}"
                     Foreground="{DynamicResource swdm-TextPrimaryBrush}"
                     Command="{Binding PrevPageCommand}"
                     AutomationProperties.AutomationId="WorkshopBrowsePage_PrevPage"/>
@@ -214,7 +245,7 @@
                        Foreground="{DynamicResource swdm-TextSecondaryBrush}"
                        AutomationProperties.AutomationId="WorkshopBrowsePage_PageLabel"
                        Text="{Binding PageLabelText}"/>
-            <Button x:Name="NextPage" Content="下一页 ›" Padding="12,5"
+            <Button x:Name="NextPage" Content="下一页 ›" Padding="12,5" Height="32" MinHeight="32" Style="{DynamicResource swdm-ButtonStyle}"
                     Foreground="{DynamicResource swdm-TextPrimaryBrush}"
                     Command="{Binding NextPageCommand}"
                     AutomationProperties.AutomationId="WorkshopBrowsePage_NextPage"/>

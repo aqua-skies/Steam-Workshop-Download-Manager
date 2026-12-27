@@ -1,9 +1,6 @@
-using System.Windows.Automation;
-using System.IO;
-using System.Text.RegularExpressions;
+﻿using System.Windows.Automation;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Markup;
 using System.Windows.Media;
 using Swdm2.App.Ui.Controls;
 using Swdm2.App.Ui.Pages;
@@ -13,7 +10,7 @@ using Xunit;
 namespace Swdm2.UiTests.Tests.Browse;
 
 /// <summary>
-/// D5.5(t44) 工坊浏览页 A2 虚拟化六不变量（XamlReader 纯 XAML 树=真 App markup 同源；
+/// D5.5(t44) 工坊浏览页 A2 虚拟化六不变量（真实页面实例及编译 XAML；
 /// 同族 chrome 测试通道，避免 driver 进程组装 AppHost 污染 UIA/Win32):
 /// ① ItemsPanel=VirtualizingStackPanel
 /// ② IsVirtualizing=True
@@ -26,34 +23,8 @@ namespace Swdm2.UiTests.Tests.Browse;
 /// </summary>
 public sealed class WorkshopBrowsePageVirtualizationTests
 {
-    private const string PageXamlPath =
-        "swdm2/src/Swdm2.App/Ui/Pages/WorkshopBrowsePage.xaml";
-
-    private static DirectoryInfo ResolveRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && dir.Name != "swdm2" && dir.Parent is not null) dir = dir.Parent;
-        return dir?.Parent ?? new DirectoryInfo(Directory.GetCurrentDirectory());
-    }
-
-    /// <summary>加载页面 XAML 为对象树（剥 x:Class；根换 UserControl=PageBase 抽象不可 XamlReader 直构；
-    /// clr-namespace 补程序集提示；返回内容树=真 App markup 同源）。</summary>
-    private static object LoadPage()
-    {
-        var path = Path.Combine(ResolveRoot().FullName, PageXamlPath);
-        var xaml = File.ReadAllText(path);
-        xaml = Regex.Replace(xaml, @"\s+x:Class=""[^""]*""", string.Empty);
-        // 无程序集提示的 clr-namespace 在 XamlReader.Parse（无 BAML 上下文）下按调用
-        // 程序集解析=App 类型不可达 → 补 ;assembly=Swdm2.App（D5.3 工具链同族模式）
-        xaml = Regex.Replace(xaml, "clr-namespace:([\\w.]+)(?<!;assembly=Swdm2.App)(?=\")",
-            "clr-namespace:$1;assembly=Swdm2.App");
-        // PageBase 抽象+无参 ctor → XamlReader 无法直构；根换 UserControl 载体
-        // （内容树等效；起止标签同步替换；D9.1：页面级 Resources 起止标签同替换）
-        xaml = Regex.Replace(xaml, @"<pages:PageBase(?=[\s>/.])", "<UserControl");
-        xaml = Regex.Replace(xaml, @"</pages:PageBase\.Resources>", "</UserControl.Resources>");
-        xaml = Regex.Replace(xaml, @"</pages:PageBase>", "</UserControl>");
-        return XamlReader.Parse(xaml);
-    }
+    // Use compiled production markup so code-behind event connections remain valid.
+    private static WorkshopBrowsePage LoadPage() => new WorkshopBrowsePage();
 
     private static VirtualizingStackPanel GetItemsPanel(ListBox listBox)
     {
@@ -159,7 +130,7 @@ public sealed class WorkshopBrowsePageVirtualizationTests
         var page = (FrameworkElement)LoadPage();
         var listBox = (ListBox)page.FindName("ItemList")!;
         var scroller = SmoothScrollAttach.FindInternalScrollViewer(listBox);
-        // XamlReader 树未布局=无可视子（合法 N/A）；真布局后必须命中（桌面通道）
+        // 页面树未布局=无可视子（合法 N/A）；真布局后必须命中（桌面通道）
         Assert.True(scroller is null || scroller is ScrollViewer);
     }
 }

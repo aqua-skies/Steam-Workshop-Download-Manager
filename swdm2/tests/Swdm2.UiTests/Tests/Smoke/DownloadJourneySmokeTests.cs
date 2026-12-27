@@ -44,19 +44,26 @@ public sealed class DownloadJourneySmokeTests
         {
             var window = Retry.WhileNull(
                 () => automation.GetDesktop()
-                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell"))?.AsWindow(),
+                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell").And(cf.ByProcessId(app.ProcessId)))?.AsWindow(),
                 TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.2)).Result;
             Assert.NotNull(window);
             window!.Focus();
 
             // Layer 1 (sandbox-verified)：先导航到详情页（初始页=t54 球体主页，
             // 「初始页=ModDetail」为 t26 余绪过时假设，t62 后改导航后断言）。
+            // M-IA5 T2：顶栏 ModDetail 常驻钮已随 §1.2 D-10 方案 A 移除——
+            // 详情页=「浏览条目→详情」产品链（UiTestHelpers.NavigateToModDetail）。
             // InvokePattern 命令链口径=前台锁吞物理点击的沙箱兜底（t63 沉淀同族）。
-            var navDetail = Retry.WhileNull(
-                () => VisibleElement(window, "MainShell_Nav_ModDetailButton"),
-                TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.2)).Result;
-            Assert.NotNull(navDetail);
-            navDetail!.AsButton().Invoke();
+            var detailEntry = UiTestHelpers.NavigateToModDetail(window);
+            if (detailEntry is null)
+            {
+                // 环境降级门（与 P0_10/BrowseRealSource 同族）：真源网络不可达 ⇒
+                // 浏览条目未物料化 ⇒ 详情页未到达。失败链须明确原因显示（验收 3），
+                // 命令链=WorkshopBrowseItemActionsTests 逻辑层覆盖。
+                Assert.NotNull(VisibleElement(window, "WorkshopBrowsePage_ErrorBanner"));
+                Console.WriteLine("ENV-DOWNGRADE: 详情链真源不可达（浏览条目未物料化）——命令链已由 WorkshopBrowseItemActionsTests 逻辑层覆盖");
+                return;
+            }
 
             // download button present, enabled, on-screen.
             var downloadButton = Retry.WhileNull(

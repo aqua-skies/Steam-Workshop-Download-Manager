@@ -1,5 +1,6 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
@@ -83,7 +84,7 @@ public sealed class SpeedLimiterTests
         try
         {
             var baseAddress = app.Urls.First();
-            var dest = Path.Combine(Path.GetTempPath(), "swdm-d47-" + Guid.NewGuid().ToString("N")[..8] + ".bin");
+            var dest = TempRoot.NewFilePath("swdm-d47-", "mid.bin"); // DL-9: 可写基目录注入
             var limiter = new TokenBucketSpeedLimiter(80 * 1024); // 80 KB/s
             var downloader = new HttpSegmentDownloader(new HttpClient(), new JsonResumeStore(),
                 maxParallel: 4, limiter: limiter);
@@ -123,7 +124,7 @@ public sealed class SpeedLimiterTests
         await using var bus = new FakeBus();
         var provider = new SteamKitCdnProvider(session, cdn, bus, limiter: limiter);
 
-        var dir = Path.Combine(Path.GetTempPath(), "swdm-d47-chunk-" + Guid.NewGuid().ToString("N")[..8]);
+        var dir = TempRoot.NewDir("swdm-d47-chunk-"); // DL-9: 可写基目录注入
         var task = new DownloadTask(
             new DownloadTaskId(Guid.NewGuid()),
             new WorkshopItem(new PublishedFileId(1), new AppId(4000), "x"),
@@ -182,24 +183,49 @@ public sealed class SpeedLimiterTests
         {
             for (var i = 0; i < _chunks; i++)
             {
-                var data = new byte[_chunkBytes];
-                for (var b = 0; b < data.Length; b++) data[b] = (byte)((i + b) % 251);
+                var data = ChunkData(i);
+                var chunkId = Convert.ToHexString(SHA1.HashData(data));
                 yield return Result<ChunkResult, SteamError>.Ok(
-                    new ChunkResult("f.bin", i.ToString(), (ulong)(i * _chunkBytes), (uint)data.Length, data));
+                    new ChunkResult("f.bin", chunkId, (ulong)(i * _chunkBytes), (uint)data.Length, data));
                 await Task.Delay(1, ct);
             }
+        }
+
+        private byte[] ChunkData(int index)
+        {
+            var data = new byte[_chunkBytes];
+            for (var b = 0; b < data.Length; b++) data[b] = (byte)((index + b) % 251);
+            return data;
+        }
+
+        private static uint Adler32(byte[] data)
+        {
+            uint a = 1, b = 0;
+            foreach (var value in data)
+            {
+                a = (a + value) % 65521;
+                b = (b + a) % 65521;
+            }
+            return (b << 16) | a;
         }
 
         private ManifestHandle MakeManifest()
         {
             var chunkList = new List<ManifestChunk>();
+            using var fileHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
             for (var i = 0; i < _chunks; i++)
-                chunkList.Add(new ManifestChunk(i.ToString(), new byte[16], 0,
-                    (uint)(i * _chunkBytes), (uint)_chunkBytes, (uint)_chunkBytes));
+            {
+                var data = ChunkData(i);
+                var chunkHash = SHA1.HashData(data);
+                fileHash.AppendData(data);
+                chunkList.Add(new ManifestChunk(Convert.ToHexString(chunkHash), chunkHash, Adler32(data),
+                    (ulong)(i * _chunkBytes), (uint)data.Length, (uint)data.Length));
+            }
+            var fileHashHex = Convert.ToHexString(fileHash.GetHashAndReset());
             return new ManifestHandle(4000, 0, 0, DirectFileUrl: null,
                 new List<ManifestFile>
                 {
-                    new("f.bin", (ulong)(_chunkBytes * _chunks), "hash", chunkList)
+                    new("f.bin", (ulong)(_chunkBytes * _chunks), fileHashHex, chunkList)
                 }, (ulong)(_chunkBytes * _chunks));
         }
     }
@@ -208,7 +234,7 @@ public sealed class SpeedLimiterTests
     {
         public Task ReportProgressAsync(DownloadTaskId taskId, ulong bytesReceived, ulong? totalBytes,
             DownloadState? state = null, IReadOnlyList<int>? segments = null, string? message = null,
-            CancellationToken ct = default) => Task.CompletedTask;
+            CancellationToken ct = default, bool bytesReceivedKnown = true) => Task.CompletedTask;
         public IDisposable Subscribe(Func<ProgressSnapshot, Task> handler) => new Noop();
         public ProgressSnapshot? GetLatest(DownloadTaskId taskId) => null;
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;

@@ -6,7 +6,7 @@ namespace Swdm2.Downloads.Limiter;
 /// 令牌桶限速器（D4.7,spec §3.3 ISpeedLimiter + 基线决策 D-series):
 /// - 双点消费：chunk 调度点（SteamKitCdnProvider chunk 消费）+ HTTP 读流点（HttpSegmentDownloader 段读取）
 /// - 0=不限速（用户体感默认不限；设置层热改 UpdateRate)
-/// - 突发容量=1 秒量（带宽复利快速起步，随后节流到配置；IDM 令牌桶同型）
+/// - 突发容量=0.1 秒量（BurstSeconds=0.1;带宽复利快速起步，随后节流到配置；IDM 令牌桶同型）
 /// 单调补令牌（Stopwatch 插值），无锁等待=Task.Delay。
 /// </summary>
 public interface ISpeedLimiter

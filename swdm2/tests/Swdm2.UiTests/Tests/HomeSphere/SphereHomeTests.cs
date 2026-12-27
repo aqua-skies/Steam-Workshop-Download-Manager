@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Media.Media3D;
 using Swdm2.App.Ui.Controls.HomeSphere;
+using Swdm2.App.Ui.Pages;
 using Xunit;
 
 namespace Swdm2.UiTests.Tests.HomeSphere;
@@ -174,5 +175,33 @@ public sealed class SphereHomeTests
             if (ratio > maxRatio) maxRatio = ratio;
         }
         Assert.True(maxRatio < 0.05, $"最大边长偏移 {maxRatio:P1} 应在线刚性容差内（骨架不散=数量级保护）");
+    }
+
+    /// <summary>
+    /// M-IA2（g_ia_plan §3）：贴图→GameHub 目标解析守卫。AppId ctor 守卫 C5-1
+    /// （&gt;0）在此归因：tile.AppId&gt;0=可参数化 GameHubPage（确认链新终点）；
+    /// 0/负/null=未绑定占位贴图=false=回退旧链（VM 命令→选游戏页）。
+    /// </summary>
+    [WpfFact]
+    public void Tile_Resolves_GameHub_Target_Only_For_Positive_AppId()
+    {
+        var cases = new (int? AppId, bool Expected)[]
+        {
+            (440, true),
+            (1, true),
+            (0, false),
+            (-5, false),
+            (null, false),
+        };
+        foreach (var (appId, expected) in cases)
+        {
+            var tile = appId is null
+                ? null
+                : new SphereGameTile { AppId = appId.Value, Title = "Team Fortress 2" };
+            var ok = SphereHomePage.TryResolveGameHubTarget(tile!, out var gameId);
+            Assert.Equal(expected, ok);
+            if (expected)
+                Assert.Equal(appId!.Value, gameId.Value);
+        }
     }
 }

@@ -1,6 +1,7 @@
 # SWDM 2.0 测试体系规格（真实输入 + 参数重标定）
 
 > 版次：v1.3 · 2026-10-02 · 维护：qa-20（UiTests / 复测域 owner）
+> 【状态标注 · 2026-10-09 docs-lead】当前规范（2.0 测试体系基线有效）· 2.1 开发期计划/任务以 `swdm2/docs/plan_2.1/DEV_PLAN_2.1.md` **v1.1**（captain 已认可）为准 · 2.1 验收/回归口径（R16 sweep 扩展+全页重扫+读图优先）见 DEV_PLAN §4/§5 · 版本对账=本头部 vs `swdm2/Directory.Build.props`（现 2.0.2 · 2.1 目标 2.1.0）
 > 依据：`docs/research2/wpf_ui_testing.md`（451 行，FlaUI 方案研究）、`swdm2/docs/architecture_2.0.md`（§3.5 UiTests 契约 / §4 学费清单 / §6 DAG v2.0 + 附录 SP spike 实证）、1.x 既有基准脚本 `tests/_bench_steam_rate.ps1`（Steam 限流基准的三段法原型）
 > **v1.2 → v1.3 变更（bug 归属制回写 · arch-20 通报 StaFact/xunit 二义陷阱，D1.5 实踩）**：
 > - **兼容链陷阱记录**：`Xunit.StaFact 2.1.7` 拉入 **xunit.v3.\*** 传递依赖（xunit.v3.common / xunit.v3.extensibility.core 2.0.0 进图），其 `FactAttribute` 与 **xunit 2.9.0** 的 `FactAttribute` 二义（**CS0433**）——UiTests 工程出现 `[Fact]`/`[Theory]`（非 `[WpfFact]`）即编译失败；D0.2 当时只有 `[WpfFact]`（定义在 StaFact 程序集、无二义）故 build 0-0 通过。

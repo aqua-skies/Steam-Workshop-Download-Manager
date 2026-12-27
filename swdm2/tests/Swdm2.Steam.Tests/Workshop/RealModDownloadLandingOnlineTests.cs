@@ -1,130 +1,150 @@
-using System.IO;
-using System;
-using System.Linq;
-using System.Threading.Tasks;
+using System.Globalization;
+using System.Security.Cryptography;
 using Swdm2.Core.Domain;
 using Swdm2.Core.Options;
 using Swdm2.Core.Paths;
-using Swdm2.Core.Results;
 using Swdm2.Steam.SteamCmd;
 using Swdm2.Steam.Web;
 using Xunit;
 
 namespace Swdm2.Steam.Tests.Workshop;
 
-/// <summary>
-/// D9.2/t68 真实 mod 端到端下载落盘（用户"下载功能是摆设"整改验收）：
-/// SteamCmdDeployer→SteamCmdRunner 匿名下载真实工坊物品（GMod 4000/17906=
-/// D3.4 已验证口径同款）→断言 PathService.WorkshopContent 落盘文件存在+size&gt;0
-/// （SCA 同构路径 D1.2:&lt;Root&gt;/steamapps/workshop/content/&lt;appid&gt;/&lt;pubfile&gt;）。
-/// Online 门=同 SteamCmdRunnerOnlineTests;SWDM2_SKIP_ONLINE=1 跳过（不假绿）。
-/// </summary>
+/// <summary>Real anonymous SteamCMD download. Only Success plus native files proves a landing.</summary>
 public sealed class RealModDownloadLandingOnlineTests
 {
-    // 驱动 Activator 无参约定（SP-3):输出=Console.WriteLine
-    private static bool Skip => Environment.GetEnvironmentVariable("SWDM2_SKIP_ONLINE") == "1";
-
-    public RealModDownloadLandingOnlineTests() { }
-
-    /// <summary>真实 mod 下载→落盘文件存在+大小&gt;0+路径 SCA 同构。</summary>
     [Fact]
     public async Task Download_Real_Mod_Lands_In_WorkshopContent_Size_Positive()
     {
-        if (Skip)
+        if (Environment.GetEnvironmentVariable("SWDM2_SKIP_ONLINE") == "1")
         {
-            Console.WriteLine("SKIP: SWDM2_SKIP_ONLINE=1（online 门跳过；网络环境复跑）");
+            Console.WriteLine("[ONLINE-SKIP] SWDM2_SKIP_ONLINE=1; no real download validated.");
             return;
         }
 
-        var asciiRoot = Environment.GetEnvironmentVariable("SWDM2_ASCII_ROOT");
-        var root = !string.IsNullOrEmpty(asciiRoot)
-            ? Path.Combine(asciiRoot, "swdm2_t68_landing_" + Guid.NewGuid().ToString("N")[..8])
-            : Path.Combine(Path.GetTempPath(), "swdm2_t68_landing_" + Guid.NewGuid().ToString("N")[..8]);
+        var (app, item) = Identity();
+        var parent = Environment.GetEnvironmentVariable("SWDM2_ASCII_ROOT");
+        if (string.IsNullOrWhiteSpace(parent)) parent = Path.Combine(Path.GetTempPath(), "swdm2-online-evidence");
+        var configuredExe = ConfiguredExe(parent);
+        var root = Path.GetFullPath(Path.Combine(parent, "runner-" + Guid.NewGuid().ToString("N")));
+        Assert.True(root.All(c => c <= 127), "Set SWDM2_ASCII_ROOT to a writable ASCII evidence directory.");
+        Directory.CreateDirectory(root);
+        var gate = new object();
+        void Diag(string line)
+        {
+            lock (gate)
+            {
+                var text = $"{DateTimeOffset.UtcNow:O} DIAG {line}";
+                Console.WriteLine(text);
+                File.AppendAllText(Path.Combine(root, "diagnostic.log"), text + Environment.NewLine);
+            }
+        }
 
+        var install = Path.Combine(root, "install");
+        var content = Path.Combine(install, "steamapps", "workshop", "content", app.ToString(), item.ToString());
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(4));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Diag($"configuredSteamCmdExe={configuredExe ?? "<fresh deployment>"}");
+        Diag($"root={root}; app={app}; item={item}; nativeContent={content}; deadlineSeconds=240; anonymous=true");
         try
         {
-            // ① 部署 steamcmd（D3.3 口径同款：OnlinePaths + ProcessProbe 幂等复用）
-            var deployer = new SteamCmdDeployer(
-                new OnlinePaths(root),
-                new SteamHttpClientFactory(new SteamOptions { Proxy = ProxyMode.Direct }),
-                new SteamCmdProcessProbe());
-            var deployed = await deployer.EnsureAsync();
-            if (!deployed.IsOk)
-            {
-                // 失败=明确原因输出（不静默；环境阻断允许通过并复验=同 D3.3 口径）
-                Console.WriteLine($"[ONLINE-DEPLOY-FAIL] {deployed.Error} — 环境阻断（换网络条件复验）");
-                Assert.Contains(deployed.Error ?? SteamError.None, new[]
-                {
-                    SteamError.RateLimited, SteamError.Network, SteamError.Blocked,
-                    SteamError.Timeout, SteamError.NotFound, SteamError.CircuitOpen,
-                    SteamError.InvalidConfiguration,  // 沙箱中文 .dtmp 门控
-                });
-                return;
-            }
+            var deployer = new SteamCmdDeployer(new OnlinePaths(root),
+                new SteamHttpClientFactory(new SteamOptions { Proxy = ProxyMode.SystemProxy }),
+                new SteamCmdProcessProbe(diagnostic: d => Diag(
+                    $"SteamCmdProbe Stage={d.Stage}; ExitCode={d.ExitCode}; BannerDetected={d.BannerDetected}; ExceptionType={d.ExceptionType}; NativeErrorCode={d.NativeErrorCode}")),
+                configuredExePath: configuredExe);
+            var deployed = await deployer.EnsureAsync(deadline.Token);
+            Diag($"deploymentIsOk={deployed.IsOk}; error={deployed.Error}; exe={deployed.Value?.ExePath}; version={deployed.Value?.Version}");
+            Assert.True(deployed.IsOk, $"Real deployment failed: {deployed.Error}; evidence={root}");
             Assert.NotNull(deployed.Value);
-
-            // ② 真实下载（匿名；L4D2(550）付费游戏工坊匿名受限=GMod 口径同款
-            //   D3.4 已验证可匿名下载的 17906)
-            var install = Path.Combine(root, "install");
-            var runner = new SteamCmdRunner();
-            var req = new SteamCmdRunRequest(
-                new PublishedFileId(17906), new AppId(4000), deployed.Value!.ExePath, install);
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            var result = await runner.DownloadAsync(req, progress: new ConsoleProgress());
-            sw.Stop();
-            Console.WriteLine($"DIAG t68 download {(result.Error == SteamError.None ? "ok" : result.Error)} in {sw.Elapsed.TotalSeconds:F0}s");
-
-            // ③ 失败链=明确原因输出（不静默；环境阻断=允许通过不假绿，同 D3.4 口径）
-            if (result.Error is not null && result.Error != SteamError.None)
-            {
-                Console.WriteLine($"[ONLINE-RESULT-FAIL] {result.Error} — 环境阻断（换网络条件复验）");
-                Assert.Contains(result.Error.Value, new[]
-                {
-                    SteamError.RateLimited, SteamError.Network, SteamError.Blocked,
-                    SteamError.Timeout, SteamError.NotFound, SteamError.CircuitOpen,
-                    SteamError.InvalidConfiguration,
-                });
-                return;
-            }
-
-            // ④ 落盘断言（端到端验收核心）
-            // steamcmd force_install_dir=install 目录（SCA 同构 D1.2)
-            var contentRoot = Path.Combine(install, "steamapps", "workshop", "content", "4000", "17906");
-            Assert.True(Directory.Exists(contentRoot),
-                $"WorkshopContent 目录必须存在（SCA 同构 D1.2): {contentRoot}");
-            var files = Directory.GetFiles(contentRoot, "*", SearchOption.AllDirectories);
+            var request = new SteamCmdRunRequest(item, app, deployed.Value!.ExePath, install);
+            var runner = new SteamCmdRunner { WatchdogDiagnostic = Diag };
+            var result = await runner.DownloadAsync(request, new ConsoleProgress(Diag), deadline.Token);
+            Diag($"runnerIsOk={result.IsOk}; outcome={result.Value?.Outcome}; error={result.Error}; bytes={result.Value?.BytesDone}; product={result.Value?.ProductPath}; message={result.Value?.Message}; elapsedSeconds={watch.Elapsed.TotalSeconds:F1}; cancelled={deadline.IsCancellationRequested}");
+            Assert.True(result.IsOk, $"Real runner failed: {result.Error}; evidence={root}");
+            Assert.NotNull(result.Value);
+            Assert.True(result.Value!.Outcome == SteamCmdOutcome.Success,
+                $"Expected Success, actual={result.Value.Outcome}; message={result.Value.Message}; evidence={root}");
+            Assert.True(result.Value.BytesDone > 0);
+            Assert.Equal(Path.GetFullPath(content), Path.GetFullPath(result.Value.ProductPath), ignoreCase: OperatingSystem.IsWindows());
+            Assert.True(Directory.Exists(content), $"Native workshop directory missing: {content}");
+            var files = Directory.GetFiles(content, "*", SearchOption.AllDirectories);
             Assert.NotEmpty(files);
-            var totalBytes = files.Sum(f => new FileInfo(f).Length);
-            Assert.True(totalBytes > 0, "落盘总字节数必须 >0");
-            Console.WriteLine($"DIAG t68 landed: {files.Length} files, {totalBytes} bytes, root={contentRoot}");
+            Assert.True(files.Sum(file => new FileInfo(file).Length) > 0, "Downloaded native files must contain bytes.");
+        }
+        catch (OperationCanceledException ex) when (deadline.IsCancellationRequested)
+        {
+            Diag($"outcome=TotalDeadlineExpired; elapsedSeconds={watch.Elapsed.TotalSeconds:F1}");
+            throw new TimeoutException("Real deployment/download exceeded its four-minute total deadline.", ex);
         }
         finally
         {
-            if (Directory.Exists(root))
-            {
-                try { Directory.Delete(root, true); } catch { }
-            }
+            WriteEvidence(root, content, Diag);
+            Diag($"evidence retained; elapsedSeconds={watch.Elapsed.TotalSeconds:F1}");
         }
+    }
+
+    private static string? ConfiguredExe(string evidenceBase)
+    {
+        var value = Environment.GetEnvironmentVariable("SWDM2_ONLINE_STEAMCMD_EXE");
+        if (value is null) return null; // Default remains a fresh production deployment.
+        Assert.True(Path.IsPathFullyQualified(value) && value.All(c => c <= 127) && File.Exists(value),
+            "SWDM2_ONLINE_STEAMCMD_EXE must be an explicit existing absolute ASCII executable path.");
+        var exe = Path.GetFullPath(value);
+        var prefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(evidenceBase)) + Path.DirectorySeparatorChar;
+        Assert.True(exe.StartsWith(prefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal),
+            "Reused SteamCMD must remain inside SWDM2_ASCII_ROOT test evidence, never a user installation.");
+        Assert.Equal("steamcmd.exe", Path.GetFileName(exe), ignoreCase: true);
+        var deploymentRoot = Path.GetDirectoryName(exe)!;
+        Assert.True(File.Exists(Path.Combine(deploymentRoot, "steamcmd.fingerprint.json"))
+            && File.Exists(Path.Combine(deploymentRoot, "..", "diagnostic.log")),
+            "Reused executable must come from a retained real test deployment.");
+        return exe;
+    }
+
+    private static (AppId App, PublishedFileId Item) Identity()
+    {
+        var app = Environment.GetEnvironmentVariable("SWDM2_ONLINE_APP_ID");
+        var item = Environment.GetEnvironmentVariable("SWDM2_ONLINE_ITEM_ID");
+        if (app is null && item is null) return (new AppId(4000), new PublishedFileId(135509255));
+        Assert.True(app is not null && item is not null, "SWDM2_ONLINE_APP_ID and SWDM2_ONLINE_ITEM_ID must be supplied together.");
+        Assert.True(int.TryParse(app, NumberStyles.None, CultureInfo.InvariantCulture, out var appValue) && appValue > 0, "Invalid online AppId.");
+        Assert.True(ulong.TryParse(item, NumberStyles.None, CultureInfo.InvariantCulture, out var itemValue) && itemValue > 0, "Invalid online workshop ID.");
+        return (new AppId(appValue), new PublishedFileId(itemValue));
+    }
+
+    private static void WriteEvidence(string root, string content, Action<string> diag)
+    {
+        var files = Directory.Exists(content) ? Directory.GetFiles(content, "*", SearchOption.AllDirectories) : Array.Empty<string>();
+        var rows = new List<string> { "relative-path\tbytes\tsha256" };
+        foreach (var file in files.OrderBy(file => file, StringComparer.Ordinal))
+        {
+            using var stream = File.OpenRead(file);
+            var hash = Convert.ToHexString(SHA256.HashData(stream));
+            rows.Add($"{Path.GetRelativePath(content, file)}\t{stream.Length}\t{hash}");
+            diag($"landedFile={file}; bytes={stream.Length}; sha256={hash}");
+        }
+        File.WriteAllLines(Path.Combine(root, "landed-files.tsv"), rows);
+        File.WriteAllLines(Path.Combine(root, "retained-files.txt"),
+            Directory.GetFiles(root, "*", SearchOption.AllDirectories).Select(file => Path.GetRelativePath(root, file)));
+        diag($"landedCount={files.Length}; landedBytes={files.Sum(file => new FileInfo(file).Length)}; manifest={Path.Combine(root, "landed-files.tsv")}");
     }
 }
 
-    internal sealed class OnlinePaths : IPathService
-    {
-        private readonly string _root;
-        public OnlinePaths(string root) => _root = root;
-        public string Root => _root;
-        public PathMode Mode => PathMode.Portable;
-        public string SteamCmdDirectory => Path.Combine(_root, "steamcmd");
-        public string WorkshopContent(AppId app) => Path.Combine(_root, "content", app.Value.ToString());
-        public string DownloadStaging(DownloadTaskId taskId) => Path.Combine(_root, "staging", taskId.Value.ToString());
-        public string LogDirectory => Path.Combine(_root, "logs");
-        public string ConfigFile => Path.Combine(_root, "config.json");
-        public string CredentialsFile => Path.Combine(_root, "credentials.bin");
-        public void EnsureDirectories() { }
-    }
+internal sealed class OnlinePaths(string root) : IPathService
+{
+    public string Root => root;
+    public PathMode Mode => PathMode.Portable;
+    public string SteamCmdDirectory => Path.Combine(root, "steamcmd");
+    public string WorkshopContent(AppId app) => Path.Combine(root, "content", app.ToString());
+    public string DownloadStaging(DownloadTaskId taskId) => Path.Combine(root, "staging", taskId.ToString());
+    public string LogDirectory => Path.Combine(root, "logs");
+    public string ConfigFile => Path.Combine(root, "config.json");
+    public string CredentialsFile => Path.Combine(root, "credentials.bin");
+    public void EnsureDirectories() { }
+}
 
-    internal sealed class ConsoleProgress : IProgress<SteamCmdProgress>
-    {
-        public void Report(SteamCmdProgress value)
-            => Console.WriteLine($"[PROG] pct={value.Percent} est={value.BytesEstimated} msg={value.Message}");
-    }
+internal sealed class ConsoleProgress(Action<string> diag) : IProgress<SteamCmdProgress>
+{
+    public void Report(SteamCmdProgress value)
+        => diag($"progressPercent={value.Percent}; estimatedBytes={value.BytesEstimated}; message={value.Message}");
+}

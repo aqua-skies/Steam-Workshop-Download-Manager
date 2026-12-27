@@ -1,40 +1,147 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Threading;
-using System.Threading.Tasks;
+using System.Globalization;
+using System.Security.Cryptography;
 using Swdm2.Core.Domain;
 using Swdm2.Core.Options;
+using Swdm2.Core.Paths;
 using Swdm2.Core.Results;
 using Swdm2.Downloads.Events;
 using Swdm2.Downloads.Providers;
 using Swdm2.Downloads.Queue;
 using Swdm2.Steam.Resilience;
-using Swdm2.Core.Paths;
 using Swdm2.Steam.SteamCmd;
 using Swdm2.Steam.Web;
 using Xunit;
 
 namespace Swdm2.Downloads.Tests.Providers;
 
-/// <summary>
-/// D10.1/t70 断点①复现+验收：App 真实组合「router 主失败回退→SteamCmd 真链」。
-/// qa-20 E2E 实测：主 provider AuthRequired 失败→切换消息后 10min 无进展、
-/// steamcmd 根目录从未创建。本测用同款真实 deployer/runner 组合（与 AppHost L88-93
-/// 同构）+ 桩主 provider 故障注入，断言回退链真实落盘（17906/4000 匿名 steamcmd)。
-/// Online 门=SWDM2_SKIP_ONLINE=1 跳过（不假绿）。
-/// </summary>
+/// <summary>Real anonymous deployer/runner fallback; success requires published final files.</summary>
 public sealed class RouterFallbackOnlineIntegrationTests
 {
-    private static bool Skip => Environment.GetEnvironmentVariable("SWDM2_SKIP_ONLINE") == "1";
+    [Fact]
+    public async Task Router_Fallback_To_Real_SteamCmd_Lands_File()
+    {
+        if (Environment.GetEnvironmentVariable("SWDM2_SKIP_ONLINE") == "1")
+        {
+            Console.WriteLine("[ONLINE-SKIP] SWDM2_SKIP_ONLINE=1; no real download validated.");
+            return;
+        }
 
-    /// <summary>主 provider 故障注入（AuthRequired=App 实测切换原因同款）。</summary>
+        var (app, itemId) = Identity();
+        var parent = Environment.GetEnvironmentVariable("SWDM2_ASCII_ROOT");
+        if (string.IsNullOrWhiteSpace(parent)) parent = Path.Combine(Path.GetTempPath(), "swdm2-online-evidence");
+        var configuredExe = ConfiguredExe(parent);
+        var root = Path.GetFullPath(Path.Combine(parent, "router-" + Guid.NewGuid().ToString("N")));
+        Assert.True(root.All(c => c <= 127), "Set SWDM2_ASCII_ROOT to a writable ASCII evidence directory.");
+        Directory.CreateDirectory(root);
+        var gate = new object();
+        void Diag(string line)
+        {
+            lock (gate)
+            {
+                var text = $"{DateTimeOffset.UtcNow:O} DIAG {line}";
+                Console.WriteLine(text);
+                File.AppendAllText(Path.Combine(root, "diagnostic.log"), text + Environment.NewLine);
+            }
+        }
+
+        var paths = new OnlinePaths(root);
+        var destination = Path.Combine(paths.WorkshopContent(app), itemId.ToString());
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(4));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Diag($"configuredSteamCmdExe={configuredExe ?? "<fresh deployment>"}");
+        Diag($"root={root}; app={app}; item={itemId}; destination={destination}; deadlineSeconds=240; anonymous=true");
+        try
+        {
+            var factory = new SteamHttpClientFactory(new SteamOptions { Proxy = ProxyMode.SystemProxy });
+            var deployer = new RecordingDeployer(new SteamCmdDeployer(paths, factory, new SteamCmdProcessProbe(),
+                configuredExePath: configuredExe), Diag);
+            var runner = new RecordingRunner(new SteamCmdRunner(), Diag);
+            var bus = new RecordingBus(Diag);
+            var fallback = new SteamCmdProvider(deployer, runner, bus, new CircuitBreaker(new SystemTimeProvider()));
+            var router = new DownloadProviderRouter(new FailingPrimary(), fallback, bus);
+            var item = new WorkshopItem(itemId, app, $"Online workshop item {itemId}");
+            var task = new DownloadTask(DownloadTaskId.New(), item, app, destination) { Provider = DownloadProvider.SteamCmd };
+            var ok = await router.ExecuteAsync(new DownloadTaskEntry(task), deadline.Token);
+            Diag($"routerOk={ok}; elapsedSeconds={watch.Elapsed.TotalSeconds:F1}; cancelled={deadline.IsCancellationRequested}");
+            Assert.Contains(bus.Messages, message => message.Contains("provider 已切换", StringComparison.Ordinal));
+            Assert.True(ok, $"Real router fallback failed. See {root}/diagnostic.log");
+            Assert.True(runner.LastResult.HasValue, "The real runner must have executed.");
+            var result = runner.LastResult!.Value;
+            Assert.True(result.IsOk, $"Real runner failed: {result.Error}");
+            Assert.True(result.Value?.Outcome == SteamCmdOutcome.Success,
+                $"Runner IsOk alone is insufficient: {result.Value?.Outcome}; {result.Value?.Message}");
+            Assert.True(result.Value!.BytesDone > 0);
+            Assert.Contains(DownloadState.Completed, bus.States);
+            Assert.True(Directory.Exists(destination), $"Exact final item directory missing: {destination}");
+            Assert.False(Directory.Exists(Path.Combine(destination, "steamapps")), "Final Mod directory must not contain native SteamCMD layout.");
+            var files = Directory.GetFiles(destination, "*", SearchOption.AllDirectories);
+            Assert.NotEmpty(files);
+            Assert.True(files.Sum(file => new FileInfo(file).Length) > 0, "Final files must contain downloaded bytes.");
+        }
+        catch (OperationCanceledException ex) when (deadline.IsCancellationRequested)
+        {
+            Diag($"outcome=TotalDeadlineExpired; elapsedSeconds={watch.Elapsed.TotalSeconds:F1}");
+            throw new TimeoutException("Real fallback exceeded its four-minute deployment/download deadline.", ex);
+        }
+        finally
+        {
+            WriteEvidence(root, destination, Diag);
+            Diag($"evidence retained; elapsedSeconds={watch.Elapsed.TotalSeconds:F1}");
+        }
+    }
+
+    private static string? ConfiguredExe(string evidenceBase)
+    {
+        var value = Environment.GetEnvironmentVariable("SWDM2_ONLINE_STEAMCMD_EXE");
+        if (value is null) return null; // Default remains a fresh production deployment.
+        Assert.True(Path.IsPathFullyQualified(value) && value.All(c => c <= 127) && File.Exists(value),
+            "SWDM2_ONLINE_STEAMCMD_EXE must be an explicit existing absolute ASCII executable path.");
+        var exe = Path.GetFullPath(value);
+        var prefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(evidenceBase)) + Path.DirectorySeparatorChar;
+        Assert.True(exe.StartsWith(prefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal),
+            "Reused SteamCMD must remain inside SWDM2_ASCII_ROOT test evidence, never a user installation.");
+        Assert.Equal("steamcmd.exe", Path.GetFileName(exe), ignoreCase: true);
+        var deploymentRoot = Path.GetDirectoryName(exe)!;
+        Assert.True(File.Exists(Path.Combine(deploymentRoot, "steamcmd.fingerprint.json"))
+            && File.Exists(Path.Combine(deploymentRoot, "..", "diagnostic.log")),
+            "Reused executable must come from a retained real test deployment.");
+        return exe;
+    }
+
+    private static (AppId App, PublishedFileId Item) Identity()
+    {
+        var app = Environment.GetEnvironmentVariable("SWDM2_ONLINE_APP_ID");
+        var item = Environment.GetEnvironmentVariable("SWDM2_ONLINE_ITEM_ID");
+        if (app is null && item is null) return (new AppId(4000), new PublishedFileId(135509255));
+        Assert.True(app is not null && item is not null, "SWDM2_ONLINE_APP_ID and SWDM2_ONLINE_ITEM_ID must be supplied together.");
+        Assert.True(int.TryParse(app, NumberStyles.None, CultureInfo.InvariantCulture, out var appValue) && appValue > 0, "Invalid online AppId.");
+        Assert.True(ulong.TryParse(item, NumberStyles.None, CultureInfo.InvariantCulture, out var itemValue) && itemValue > 0, "Invalid online workshop ID.");
+        return (new AppId(appValue), new PublishedFileId(itemValue));
+    }
+
+    private static void WriteEvidence(string root, string destination, Action<string> diag)
+    {
+        var files = Directory.Exists(destination) ? Directory.GetFiles(destination, "*", SearchOption.AllDirectories) : Array.Empty<string>();
+        var rows = new List<string> { "relative-path\tbytes\tsha256" };
+        foreach (var file in files.OrderBy(file => file, StringComparer.Ordinal))
+        {
+            using var stream = File.OpenRead(file);
+            var hash = Convert.ToHexString(SHA256.HashData(stream));
+            rows.Add($"{Path.GetRelativePath(destination, file)}\t{stream.Length}\t{hash}");
+            diag($"landedFile={file}; bytes={stream.Length}; sha256={hash}");
+        }
+        File.WriteAllLines(Path.Combine(root, "landed-files.tsv"), rows);
+        File.WriteAllLines(Path.Combine(root, "retained-files.txt"),
+            Directory.GetFiles(root, "*", SearchOption.AllDirectories).Select(file => Path.GetRelativePath(root, file)));
+        diag($"landedCount={files.Length}; landedBytes={files.Sum(file => new FileInfo(file).Length)}; manifest={Path.Combine(root, "landed-files.tsv")}");
+    }
+
     private sealed class FailingPrimary : IDownloadProvider, IReportLastError
     {
         public Exception? LastError { get; private set; }
         public Task<bool> ExecuteAsync(DownloadTaskEntry entry, CancellationToken ct)
         {
-            LastError = new DownloadProviderException(SteamError.AuthRequired, "primary fail (e2e 实测同款)");
+            LastError = new DownloadProviderException(SteamError.AuthRequired, "Controlled primary failure to exercise the real anonymous fallback.");
             return Task.FromResult(false);
         }
         public Task PauseAsync(DownloadTaskId taskId) => Task.CompletedTask;
@@ -42,16 +149,44 @@ public sealed class RouterFallbackOnlineIntegrationTests
         public Func<DownloadTask, CancellationToken, Task>? ProcessSlotAcquirer { get; set; }
     }
 
-    private sealed class RecordingBus : IDownloadEventBus
+    private sealed class RecordingDeployer(ISteamCmdDeployer inner, Action<string> diag) : ISteamCmdDeployer
     {
-        public readonly List<string> Messages = new();
-        public Task ReportProgressAsync(DownloadTaskId taskId, ulong bytesReceived, ulong? totalBytes,
-            DownloadState? state = null, IReadOnlyList<int>? segments = null,
-            string? message = null, CancellationToken ct = default)
+        public SteamCmdDeployment? Current => inner.Current;
+        public async Task<Result<SteamCmdDeployment, SteamError>> EnsureAsync(CancellationToken ct = default)
         {
-            if (!string.IsNullOrEmpty(message))
-                Messages.Add($"{state?.ToString() ?? "-"}: {message}");
-            Console.WriteLine($"DIAG bus [{state}] {message}");
+            var result = await inner.EnsureAsync(ct);
+            diag($"deploymentIsOk={result.IsOk}; error={result.Error}; exe={result.Value?.ExePath}; version={result.Value?.Version}");
+            return result;
+        }
+    }
+
+    private sealed class RecordingRunner(ISteamCmdRunner inner, Action<string> diag) : ISteamCmdRunner
+    {
+        public Result<SteamCmdRunResult, SteamError>? LastResult { get; private set; }
+        public async Task<Result<SteamCmdRunResult, SteamError>> DownloadAsync(SteamCmdRunRequest request,
+            IProgress<SteamCmdProgress>? progress = null, CancellationToken ct = default, ISteamCmdLineObserver? observer = null)
+        {
+            diag($"runnerNativeInstall={request.InstallDir}; app={request.App}; item={request.ItemId}; anonymous={request.IsAnonymous}");
+            var result = await inner.DownloadAsync(request, progress, ct, observer);
+            LastResult = result;
+            diag($"runnerIsOk={result.IsOk}; outcome={result.Value?.Outcome}; error={result.Error}; bytes={result.Value?.BytesDone}; product={result.Value?.ProductPath}; message={result.Value?.Message}");
+            return result;
+        }
+    }
+
+    private sealed class RecordingBus(Action<string> diag) : IDownloadEventBus
+    {
+        public List<string> Messages { get; } = new();
+        public List<DownloadState> States { get; } = new();
+        public Task ReportProgressAsync(DownloadTaskId taskId, ulong bytesReceived, ulong? totalBytes,
+            DownloadState? state = null, IReadOnlyList<int>? segments = null, string? message = null, CancellationToken ct = default, bool bytesReceivedKnown = true)
+        {
+            lock (Messages)
+            {
+                if (message is not null) Messages.Add(message);
+                if (state.HasValue) States.Add(state.Value);
+            }
+            diag($"busState={state}; bytes={bytesReceived}; total={totalBytes}; message={message}");
             return Task.CompletedTask;
         }
         public IDisposable Subscribe(Func<ProgressSnapshot, Task> handler) => new NopDisp();
@@ -59,90 +194,17 @@ public sealed class RouterFallbackOnlineIntegrationTests
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         private sealed class NopDisp : IDisposable { public void Dispose() { } }
     }
-
-    [Fact]
-    public async Task Router_Fallback_To_Real_SteamCmd_Lands_File()
-    {
-        if (Skip)
-        {
-            Console.WriteLine("SKIP: SWDM2_SKIP_ONLINE=1");
-            return;
-        }
-
-        var asciiRoot = Environment.GetEnvironmentVariable("SWDM2_ASCII_ROOT");
-        // 驱动进程对 C:\tmp 只读 ACL（实测 UnauthorizedAccess）=默认 %APPDATA%
-        // （ASCII+用户可写；同 app 根域语义）
-        var asciiDefault = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        var root = !string.IsNullOrEmpty(asciiRoot)
-            ? Path.Combine(asciiRoot, "swdm2_t70_router_" + Guid.NewGuid().ToString("N")[..8])
-            : Path.Combine(asciiDefault, "swdm2_t70_router_" + Guid.NewGuid().ToString("N")[..8]);
-        try { Directory.CreateDirectory(root); }
-        catch (UnauthorizedAccessException ex)
-        {
-            // 驱动进程沙箱 ACL 门（e2e 同族）=诚实降级不假绿：线上环境复跑
-            Console.WriteLine($"[ONLINE-ACL-FAIL] {ex.GetType().Name} root={root} — 环境阻断（换权限环境复验）");
-            return;
-        }
-
-        // app 同构根模式（SWDM2_REAL_ROOT=1）=直接用 %APPDATA%\SWDM 真实部署：
-        // 复现 qa e2e 卡死的完整链（EnsureAsync 慢路径+真实 runner)。
-        var useRealRoot = Environment.GetEnvironmentVariable("SWDM2_REAL_ROOT") == "1";
-        var realAppRoot = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SWDM");
-        if (useRealRoot) root = realAppRoot;
-
-        try
-        {
-            var paths = new OnlinePaths(root);
-            var factory = new SteamHttpClientFactory(new SteamOptions { Proxy = ProxyMode.SystemProxy });
-            var deployer = new SteamCmdDeployer(paths, factory, new SteamCmdProcessProbe());
-            var runner = new SteamCmdRunner();
-            var bus = new RecordingBus();
-            var breaker = new CircuitBreaker(new SystemTimeProvider());
-            var fallback = new SteamCmdProvider(deployer, runner, bus, breaker);
-            var primary = new FailingPrimary();
-            var router = new DownloadProviderRouter(primary, fallback, bus);
-
-            // 同 AppHost 队列任务口径（MainShellVM L130: Provider=SteamCmd)
-            var install = Path.Combine(root, "install");
-            Directory.CreateDirectory(install);
-            var item = new WorkshopItem(new PublishedFileId(17906), new AppId(4000), "t70 router e2e mod");
-            var task = new DownloadTask(
-                new DownloadTaskId(Guid.NewGuid()), item, new AppId(4000), install)
-            { Provider = DownloadProvider.SteamCmd };
-            var entry = new DownloadTaskEntry(task);
-
-            var ok = await router.ExecuteAsync(entry, CancellationToken.None);
-            Console.WriteLine($"DIAG router result={ok} messages=[{string.Join(" | ", bus.Messages)}]");
-
-            // 回退链=切换消息+真实落盘（同 RealLanding 收口径）
-            Assert.Contains(bus.Messages, m => m.Contains("provider 已切换", StringComparison.Ordinal));
-            var contentRoot = Path.Combine(install, "steamapps", "workshop", "content", "4000", "17906");
-            Assert.True(Directory.Exists(contentRoot), $"落盘目录必须存在: {contentRoot}");
-            var files = Directory.GetFiles(contentRoot, "*", SearchOption.AllDirectories);
-            Assert.NotEmpty(files);
-            Assert.All(files, f => Assert.True(new FileInfo(f).Length > 0));
-            Console.WriteLine($"DIAG landed {files.Length} files at {contentRoot}");
-        }
-        finally
-        {
-            // 真实根不删（app 数据）；临时根清理
-            if (!useRealRoot) { try { Directory.Delete(root, true); } catch { } }
-        }
-    }
 }
 
-    internal sealed class OnlinePaths : IPathService
-    {
-        private readonly string _root;
-        public OnlinePaths(string root) => _root = root;
-        public string Root => _root;
-        public PathMode Mode => PathMode.Portable;
-        public string SteamCmdDirectory => Path.Combine(_root, "steamcmd");
-        public string WorkshopContent(AppId app) => Path.Combine(_root, "content", app.Value.ToString());
-        public string DownloadStaging(DownloadTaskId taskId) => Path.Combine(_root, "staging", taskId.Value.ToString());
-        public string LogDirectory => Path.Combine(_root, "logs");
-        public string ConfigFile => Path.Combine(_root, "config.json");
-        public string CredentialsFile => Path.Combine(_root, "credentials.bin");
-        public void EnsureDirectories() { }
-    }
+internal sealed class OnlinePaths(string root) : IPathService
+{
+    public string Root => root;
+    public PathMode Mode => PathMode.Portable;
+    public string SteamCmdDirectory => Path.Combine(root, "steamcmd");
+    public string WorkshopContent(AppId app) => Path.Combine(root, "content", app.ToString());
+    public string DownloadStaging(DownloadTaskId taskId) => Path.Combine(root, "staging", taskId.ToString());
+    public string LogDirectory => Path.Combine(root, "logs");
+    public string ConfigFile => Path.Combine(root, "config.json");
+    public string CredentialsFile => Path.Combine(root, "credentials.bin");
+    public void EnsureDirectories() { }
+}

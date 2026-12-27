@@ -5,63 +5,166 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:vm="clr-namespace:Swdm2.App.ViewModels"
              xmlns:pages="clr-namespace:Swdm2.App.Ui.Pages"
+             xmlns:controls="clr-namespace:Swdm2.App.Ui.Controls"
              mc:Ignorable="d"
-             d:DesignHeight="480" d:DesignWidth="860">
+             d:DesignHeight="480" d:DesignWidth="860"
+             Background="{DynamicResource swdm-SurfaceCanvasBrush}"
+             TextElement.Foreground="{DynamicResource swdm-TextPrimaryBrush}">
     <UserControl.Resources>
         <!-- row template: every interactive element has a reserved AutomationId (t3 section 3.2);
              ids repeat per row by design (list row subtree lookup). -->
         <DataTemplate DataType="{x:Type vm:DownloadTaskRowViewModel}">
-            <Grid Margin="0,3">
+            <Grid Margin="6,6">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="150"/>
-                    <ColumnDefinition Width="90"/>
-                    <ColumnDefinition Width="90"/>
-                    <ColumnDefinition Width="70"/>
-                    <ColumnDefinition Width="120"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock Grid.Column="0" AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_FileNameText"
-                           Text="{Binding FileName}" VerticalAlignment="Center"
-                           TextTrimming="CharacterEllipsis"/>
-                <TextBlock Grid.Column="1" AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_StateText"
-                           Text="{Binding StateText}" VerticalAlignment="Center"
-                           TextTrimming="CharacterEllipsis"/>
-                <TextBlock Grid.Column="2" AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_SpeedText"
-                           Text="{Binding SpeedText}" VerticalAlignment="Center"/>
-                <TextBlock Grid.Column="3" AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_EtaText"
-                           Text="{Binding EtaText}" VerticalAlignment="Center"/>
-                <TextBlock Grid.Column="4" AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_SegmentsText"
-                           Text="{Binding SegmentsText}" VerticalAlignment="Center"/>
-                <TextBlock Grid.Column="5" AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_SizeText"
-                           Text="{Binding SizeText}" VerticalAlignment="Center"/>
-                <StackPanel Grid.Column="6" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_PauseButton"
-                            Content="Pause" Margin="0,0,4,0" Padding="8,2"
+                <!-- Pure decoration: task text and cancel remain fully visible from frame one. -->
+                <controls:TaskArrivalHighlight Grid.RowSpan="5" Grid.ColumnSpan="2" Margin="-5"
+                        BorderBrush="{DynamicResource swdm-StrokeFocusBrush}" BorderThickness="1"
+                        CornerRadius="6" IsHitTestVisible="False"
+                        AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_ArrivalHighlight"/>
+                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                    <TextBlock AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_FileNameText"
+                               Text="{Binding FileName}"
+                               FontSize="14" FontWeight="SemiBold" ToolTip="{Binding FileName}"
+                               Foreground="{DynamicResource swdm-TextPrimaryBrush}"
+                               TextTrimming="CharacterEllipsis"/>
+                    <!-- M-IA5 §1.1 游戏名副标题：与类别树节点文本同源（GameAliasTable 解析口径） -->
+                    <TextBlock AutomationProperties.AutomationId="Downloads_TaskList_Item_GameName"
+                               Text="{Binding GameNameText}"
+                               FontSize="12" Foreground="{DynamicResource swdm-TextSecondaryBrush}"
+                               TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+                <TextBlock Grid.Row="1" Grid.ColumnSpan="2" AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_StateText"
+                           Text="{Binding StateText}" Margin="0,6,0,0" TextWrapping="Wrap"
+                           Foreground="{DynamicResource swdm-TextPrimaryBrush}"/>
+                <WrapPanel Grid.Row="2" Grid.ColumnSpan="2" Margin="0,4,0,0"
+                           TextElement.FontSize="12" TextElement.Foreground="{DynamicResource swdm-TextSecondaryBrush}">
+                    <StackPanel Orientation="Horizontal" Margin="0,0,20,0">
+                        <TextBlock Text="速度："/>
+                        <TextBlock AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_SpeedText" Text="{Binding SpeedText}"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,20,0">
+                        <TextBlock Text="剩余："/>
+                        <TextBlock AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_EtaText" Text="{Binding EtaText}"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,20,0">
+                        <TextBlock Text="分段："/>
+                        <TextBlock AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_SegmentsText" Text="{Binding SegmentsText}"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="已下载："/>
+                        <TextBlock AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_SizeText" Text="{Binding SizeText}"/>
+                    </StackPanel>
+                </WrapPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Style="{DynamicResource swdm-ButtonStyle}" AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_PauseButton"
+                            Content="暂停" Margin="0,0,4,0" Padding="8,2"
                             Command="{Binding PauseCommand}"/>
-                    <Button AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_ResumeButton"
-                            Content="Resume" Margin="0,0,4,0" Padding="8,2"
+                    <Button Style="{DynamicResource swdm-ButtonStyle}" AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_ResumeButton"
+                            Content="继续" Margin="0,0,4,0" Padding="8,2"
                             Command="{Binding ResumeCommand}"/>
-                    <Button AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_RetryButton"
-                            Content="Retry" Margin="0,0,4,0" Padding="8,2"
+                    <Button Style="{DynamicResource swdm-ButtonStyle}" AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_RetryButton"
+                            Content="重试" Margin="0,0,4,0" Padding="8,2"
                             Command="{Binding RetryCommand}"/>
-                    <Button AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_CancelButton"
-                            Content="Cancel" Padding="8,2"
+                    <Button Style="{DynamicResource swdm-ButtonStyle}" AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_CancelButton"
+                            Content="取消" Padding="8,2"
                             Command="{Binding CancelCommand}"/>
                 </StackPanel>
+                <Grid Grid.Row="3" Grid.ColumnSpan="2" Margin="0,10,0,2">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <controls:SmoothDownloadProgress Fraction="{Binding ProgressFraction}" Phase="{Binding ProgressState}"
+                            VerticalAlignment="Center" AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_ProgressBar"/>
+                    <TextBlock Grid.Column="1" Text="{Binding ProgressText}" Margin="12,0,0,0" FontSize="12"
+                               Foreground="{DynamicResource swdm-TextSecondaryBrush}"
+                               AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_ProgressText"/>
+                </Grid>
+                <StackPanel Grid.Row="4" Grid.ColumnSpan="2" Margin="0,6,0,0"
+                            Visibility="{Binding ErrorActionsVisibility}">
+                    <TextBlock Text="{Binding ErrorAdvice}" TextWrapping="Wrap" FontSize="12"
+                               Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
+                    <WrapPanel HorizontalAlignment="Right" Margin="0,4,0,0">
+                        <TextBlock Text="{Binding CopyErrorStatus}" VerticalAlignment="Center" Margin="0,0,8,0"
+                                   AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_CopyErrorStatus"
+                                   Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
+                        <Button Style="{DynamicResource swdm-ButtonStyle}" Content="复制错误"
+                                AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_CopyErrorButton"
+                                Command="{Binding CopyErrorCommand}"/>
+                    </WrapPanel>
+                </StackPanel>
+                <Button Grid.Row="4" Grid.ColumnSpan="2" HorizontalAlignment="Right" Margin="0,6,0,0"
+                        Style="{DynamicResource swdm-ButtonStyle}" Content="完成详情"
+                        AutomationProperties.AutomationId="DownloadsPage_TaskList_Item_CompletionButton"
+                        Visibility="{Binding CompletionVisibility}"
+                        Command="{Binding DataContext.OpenCompletionCommand, RelativeSource={RelativeSource AncestorType={x:Type ListBox}}}"
+                        CommandParameter="{Binding}"/>
             </Grid>
         </DataTemplate>
     </UserControl.Resources>
 
-    <ListBox AutomationProperties.AutomationId="DownloadsPage_TaskList_Items"
-             ItemsSource="{Binding Rows}">
+    <Grid Margin="16,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <DockPanel Margin="0,0,0,10">
+            <TextBlock Text="下载任务" FontSize="18" FontWeight="SemiBold"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Style="{DynamicResource swdm-ButtonStyle}" Content="暂停选中" Padding="10,5" Margin="4,0" Command="{Binding PauseSelectedCommand}"
+                        AutomationProperties.AutomationId="DownloadsPage_PauseSelectedButton"/>
+                <Button Style="{DynamicResource swdm-ButtonStyle}" Content="继续选中" Padding="10,5" Margin="4,0" Command="{Binding ResumeSelectedCommand}"
+                        AutomationProperties.AutomationId="DownloadsPage_ResumeSelectedButton"/>
+                <Button Style="{DynamicResource swdm-ButtonStyle}" Content="重试选中" Padding="10,5" Margin="4,0" Command="{Binding RetrySelectedCommand}"
+                        AutomationProperties.AutomationId="DownloadsPage_RetrySelectedButton"/>
+                <Button Style="{DynamicResource swdm-ButtonStyle}" Content="取消选中" Padding="10,5" Margin="4,0" Command="{Binding CancelSelectedCommand}"
+                        AutomationProperties.AutomationId="DownloadsPage_CancelSelectedButton"/>
+            </StackPanel>
+        </DockPanel>
+        <TextBlock Grid.Row="1" Text="{Binding NotificationMessage}" Margin="0,0,0,10" TextWrapping="Wrap"
+                   Foreground="{DynamicResource swdm-TextSecondaryBrush}"
+                   AutomationProperties.AutomationId="DownloadsPage_NotificationText"/>
+        <Border Grid.Row="2" Style="{DynamicResource swdm-GlassCardStyle}" Padding="5">
+        <ListBox x:Name="TaskList" AutomationProperties.AutomationId="DownloadsPage_TaskList_Items"
+             Background="Transparent" BorderThickness="0"
+             Foreground="{DynamicResource swdm-TextPrimaryBrush}"
+             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+             ItemsSource="{Binding FilteredRows}"
+             SelectedItem="{Binding SelectedRow, Mode=TwoWay}">
         <ListBox.ItemContainerStyle>
             <Style TargetType="ListBoxItem">
                 <Setter Property="AutomationProperties.AutomationId"
                         Value="DownloadsPage_TaskList_Item"/>
                 <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="Foreground" Value="{DynamicResource swdm-TextPrimaryBrush}"/>
                 <Setter Property="Padding" Value="4,2"/>
             </Style>
         </ListBox.ItemContainerStyle>
-    </ListBox>
+        </ListBox>
+        </Border>
+        <StackPanel Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
+            <StackPanel.Style>
+                <Style TargetType="StackPanel">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding HasItems, ElementName=TaskList}" Value="False">
+                            <Setter Property="Visibility" Value="Visible"/>
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </StackPanel.Style>
+            <TextBlock Text="暂无下载任务" FontSize="18" HorizontalAlignment="Center"
+                       AutomationProperties.AutomationId="DownloadsPage_EmptyHint"/>
+            <TextBlock Text="从游戏的工坊中选择物品，即可在这里查看下载进度。" Margin="0,8,0,0"
+                       Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
+        </StackPanel>
+    </Grid>
 </pages:PageBase>

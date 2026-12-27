@@ -18,6 +18,14 @@ public sealed class StrongIdsTests
     }
 
     [Fact]
+    public void Ctor_Rejects_Negative()
+    {
+        // AppId 是 int（有符号），负数无业务意义；PublishedFileId/UgcId 为 ulong 无负数域，仅 AppId 需覆盖
+        Assert.Throws<ArgumentException>(() => new AppId(-1));
+        Assert.Throws<ArgumentException>(() => new AppId(int.MinValue));
+    }
+
+    [Fact]
     public void Ctor_Accepts_Valid_Value()
     {
         var pf = new PublishedFileId(3808352517);
@@ -48,6 +56,7 @@ public sealed class StrongIdsTests
         Assert.True(AppId.TryParse("440", out var app));
         Assert.Equal(440, app.Value);
         Assert.False(AppId.TryParse("-1", out _));
+        Assert.False(AppId.TryParse("-2147483648", out _));
         Assert.False(AppId.TryParse("0", out _));
 
         Assert.True(DownloadTaskId.TryParse(Guid.NewGuid().ToString("D"), out var taskId));
@@ -69,6 +78,7 @@ public sealed class StrongIdsTests
         var app = new AppId(440);
         Assert.Equal(441, (app with { Value = 441 }).Value);
         Assert.Throws<ArgumentException>(() => app with { Value = 0 });
+        Assert.Throws<ArgumentException>(() => app with { Value = -1 });
     }
 
     [Fact]
@@ -99,6 +109,20 @@ public sealed class StrongIdsTests
         Assert.False(HasConversionOperator(typeof(PublishedFileId), typeof(UgcId)));
         Assert.False(HasConversionOperator(typeof(UgcId), typeof(PublishedFileId)));
         Assert.False(HasConversionOperator(typeof(ulong), typeof(PublishedFileId))); // 仅显式 operator ulong(PublishedFileId)，反向无
+    }
+
+    /// <summary>
+    /// C5-4：显式转换运算符往返——New() 经 (Guid) 强转回原 Value；
+    /// TryParse("D") 路径双印证（解析结果与原 id 同一 Guid）。
+    /// </summary>
+    [Fact]
+    public void Explicit_Conversion_To_Guid_RoundTrips()
+    {
+        var id = DownloadTaskId.New();
+        Assert.Equal(id.Value, (Guid)id);
+
+        Assert.True(DownloadTaskId.TryParse(id.ToString(), out var parsed));
+        Assert.Equal(id.Value, (Guid)parsed);
     }
 
     // ——— 编译期不互换的证明（不可编译示例，留作契约文档） ———

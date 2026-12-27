@@ -19,6 +19,7 @@ public sealed class DownloadEventBus : IDownloadEventBus
     public const int DefaultProgressThrottleMs = 100;
 
     private readonly TimeSpan _throttle;
+    private readonly ConcurrentDictionary<DownloadTaskId, DeliveryQueue> _deliveries = new();
     private readonly ConcurrentDictionary<DownloadTaskId, ProgressTracker> _trackers = new();
     private readonly ConcurrentDictionary<DownloadTaskId, DateTime> _lastDelivery = new();
     private readonly ConcurrentDictionary<DownloadTaskId, ProgressSnapshot> _pending = new();
@@ -38,23 +39,35 @@ public sealed class DownloadEventBus : IDownloadEventBus
 
     public Task ReportProgressAsync(DownloadTaskId taskId, ulong bytesReceived, ulong? totalBytes,
         DownloadState? state = null, IReadOnlyList<int>? segments = null, string? message = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default, bool bytesReceivedKnown = true)
     {
-        var tracker = _trackers.GetOrAdd(taskId, id => new ProgressTracker(id));
-        var snapshot = tracker.Sample(bytesReceived, totalBytes, state, segments, message);
-        _latest[taskId] = snapshot;
-
-        var now = DateTime.UtcNow;
-        var lastDelivery = _lastDelivery.GetOrAdd(taskId, _ => DateTime.MinValue);
-        if (now - lastDelivery >= _throttle)
+        var delivery = _deliveries.GetOrAdd(taskId, _ => new DeliveryQueue());
+        bool start;
+        lock (delivery.Gate)
         {
-            _lastDelivery[taskId] = now;
-            _pending.TryRemove(taskId, out _);
-            return DispatchAsync(snapshot);
+            var tracker = _trackers.GetOrAdd(taskId, id => new ProgressTracker(id));
+            var previous = GetLatest(taskId);
+            var effectiveState = state ?? previous?.State;
+            var snapshot = tracker.Sample(bytesReceived, totalBytes, effectiveState, segments, message,
+                bytesReceivedKnown: bytesReceivedKnown);
+            _latest[taskId] = snapshot;
+            var stateChanged = state.HasValue && state != previous?.State;
+            var now = DateTime.UtcNow;
+            var lastDelivery = _lastDelivery.GetOrAdd(taskId, _ => DateTime.MinValue);
+            if (stateChanged || now - lastDelivery >= _throttle)
+            {
+                _lastDelivery[taskId] = now;
+                _pending.TryRemove(taskId, out _);
+                start = EnqueueDelivery(delivery, snapshot);
+            }
+            else
+            {
+                _pending[taskId] = snapshot;
+                return Task.CompletedTask;
+            }
         }
-
-        _pending[taskId] = snapshot; // 尾帧保留：窗内最新样本
-        return Task.CompletedTask;
+        // Subscriber code always runs outside bus locks. A reentrant report is queued and returns immediately.
+        return start ? DrainDeliveryAsync(delivery) : Task.CompletedTask;
     }
 
     public IDisposable Subscribe(Func<ProgressSnapshot, Task> handler)
@@ -73,15 +86,54 @@ public sealed class DownloadEventBus : IDownloadEventBus
         var now = DateTime.UtcNow;
         foreach (var kv in _pending)
         {
-            if (!_lastDelivery.TryGetValue(kv.Key, out var last) || now - last >= _throttle)
+            var delivery = _deliveries.GetOrAdd(kv.Key, _ => new DeliveryQueue());
+            var start = false;
+            lock (delivery.Gate)
             {
-                if (_pending.TryRemove(kv.Key, out var snapshot))
+                if ((!_lastDelivery.TryGetValue(kv.Key, out var last) || now - last >= _throttle)
+                    && _pending.TryRemove(kv.Key, out var snapshot))
                 {
                     _lastDelivery[kv.Key] = now;
-                    _ = DispatchAsync(snapshot);
+                    start = EnqueueDelivery(delivery, snapshot);
                 }
             }
+            if (start) _ = DrainDeliveryAsync(delivery);
         }
+    }
+
+    // Called only under delivery.Gate. All real state transitions are retained in order;
+    // only repeated byte samples within the same state share a pending throttle slot.
+    private static bool EnqueueDelivery(DeliveryQueue delivery, ProgressSnapshot snapshot)
+    {
+        delivery.Snapshots.Enqueue(snapshot);
+        if (delivery.Draining) return false;
+        delivery.Draining = true;
+        return true;
+    }
+
+    private async Task DrainDeliveryAsync(DeliveryQueue delivery)
+    {
+        while (true)
+        {
+            ProgressSnapshot snapshot;
+            lock (delivery.Gate)
+            {
+                if (delivery.Snapshots.Count == 0)
+                {
+                    delivery.Draining = false;
+                    return;
+                }
+                snapshot = delivery.Snapshots.Dequeue();
+            }
+            await DispatchAsync(snapshot).ConfigureAwait(false);
+        }
+    }
+
+    private sealed class DeliveryQueue
+    {
+        public object Gate { get; } = new();
+        public Queue<ProgressSnapshot> Snapshots { get; } = new();
+        public bool Draining;
     }
 
     private async Task DispatchAsync(ProgressSnapshot snapshot)

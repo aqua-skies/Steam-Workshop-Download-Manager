@@ -76,25 +76,18 @@ public sealed class DownloadMainJourneyP0Tests
         {
             var window = Retry.WhileNull(
                 () => automation.GetDesktop()
-                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell"))?.AsWindow(),
+                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell").And(cf.ByProcessId(app.ProcessId)))?.AsWindow(),
                 TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.2)).Result;
             Assert.NotNull(window);
             window!.Focus();
 
             // Layer 1 (sandbox-verifiable):详情页经「浏览→条目详情」链进入（t67 后
             // 产品流程：ModDetail 直达无下载钮=需真实 PublishedFileId;模板=
-            // BrowseItemActionsDesktopTests L51-84)。InvokePattern 命令链口径=
-            // 前台锁吞物理点击的沙箱兜底（t63 沉淀同族）。
-            var navBrowse = Retry.WhileNull(
-                () => UiTestHelpers.VisibleElement(window, "MainShell_Nav_BrowseButton"),
-                TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.2)).Result;
-            Assert.NotNull(navBrowse);
-            navBrowse!.AsButton().Invoke();
-
-            var itemDetail = Retry.WhileNull(
-                () => UiTestHelpers.VisibleElement(window, "WorkshopBrowsePage_Item_DetailButton"),
-                TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
-            if (itemDetail is null)
+            // BrowseItemActionsDesktopTests L51-84)。M-IA5 T3：顶栏 Browse 常驻钮
+            // 已移除，主旅程链公共化=UiTestHelpers.NavigateToModDetail。InvokePattern
+            // 命令链口径=前台锁吞物理点击的沙箱兜底（t63 沉淀同族）。
+            var downloadButton = UiTestHelpers.NavigateToModDetail(window);
+            if (downloadButton is null)
             {
                 Console.WriteLine(
                     "ENV-DOWNGRADE: 浏览条目未物料化（真源网络不可达）——下载旅程由 " +
@@ -102,12 +95,6 @@ public sealed class DownloadMainJourneyP0Tests
                 UiTestHelpers.DumpTree(window, "env-downgrade: browse item chain not executed");
                 return;
             }
-            itemDetail!.AsButton().Invoke();
-
-            // detail page download button contract.
-            var downloadButton = Retry.WhileNull(
-                () => UiTestHelpers.VisibleElement(window, "ModDetailPage_DownloadButton"),
-                TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.2)).Result;
             Assert.NotNull(downloadButton);
 
             if (blankCapture)

@@ -17,7 +17,7 @@
     <!-- t3 搂2.1 鍖呮竻鍗曪紱StaFact 鐗堟湰缁?D0.2 瀹炶瘉淇锛堣鏍煎師 1.2.1 涓嶅瓨鍦ㄤ簬 NuGet锛?-->
     <PackageReference Include="xunit" Version="2.9.0" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
-    <PackageReference Include="Xunit.StaFact" Version="2.1.7" />
+    <PackageReference Include="Xunit.StaFact" Version="1.1.11" />
     <PackageReference Include="FlaUI.Core" Version="5.0.0" />
     <PackageReference Include="FlaUI.UIA3" Version="5.0.0" />
     <!-- D1.5锛氳劚鏁?sink 鐨?Serilog 绠￠亾娴嬭瘯锛堟枃浠?sink 瀹炴祴锛?-->

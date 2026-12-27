@@ -15,11 +15,16 @@ public sealed record WorkshopItem
     /// <summary>物品标题（UI 主文本）。</summary>
     public string Title { get; init; } = string.Empty;
 
+    /// <summary>Known file type classification; null means the source did not establish it.</summary>
+    public bool? IsCollection { get; init; }
+
     /// <summary>物品描述（可空）。</summary>
     public string? Description { get; init; }
 
     /// <summary>文件总字节数（可空：来源未提供时）。</summary>
     public ulong? FileSize { get; init; }
+    /// <summary>Steam hcontent_file opaque content version; never a local file hash.</summary>
+    public ulong? ContentHandle { get; init; }
 
     /// <summary>预览图 URL（可空）。</summary>
     public string? PreviewUrl { get; init; }
@@ -28,7 +33,15 @@ public sealed record WorkshopItem
     public string? Creator { get; init; }
 
     /// <summary>前置依赖（只读；构造时防御性拷贝，C5）。</summary>
-    public IReadOnlyList<PublishedFileId> Dependencies { get; init; } = Array.Empty<PublishedFileId>();
+    private readonly IReadOnlyList<PublishedFileId> _dependencies = Array.AsReadOnly(Array.Empty<PublishedFileId>());
+    public IReadOnlyList<PublishedFileId> Dependencies
+    {
+        get => _dependencies;
+        init => _dependencies = Array.AsReadOnly((value ?? Array.Empty<PublishedFileId>()).ToArray());
+    }
+
+    /// <summary>来源是否明确提供了依赖列表；false 时空列表不代表已确认无前置。</summary>
+    public bool DependenciesKnown { get; init; }
 
     /// <summary>物品最近更新时间（UTC，可空）。</summary>
     public DateTime? LastUpdatedUtc { get; init; }
@@ -40,7 +53,8 @@ public sealed record WorkshopItem
         Id = id;
         AppId = appId;
         Title = title;
-        Dependencies = (dependencies ?? Enumerable.Empty<PublishedFileId>()).ToArray();
+        _dependencies = Array.AsReadOnly((dependencies ?? Enumerable.Empty<PublishedFileId>()).ToArray());
+        DependenciesKnown = dependencies is not null;
     }
 
     /// <summary>
@@ -53,11 +67,14 @@ public sealed record WorkshopItem
         return Id == other.Id
             && AppId == other.AppId
             && Title == other.Title
+            && IsCollection == other.IsCollection
             && Description == other.Description
             && FileSize == other.FileSize
+            && ContentHandle == other.ContentHandle
             && PreviewUrl == other.PreviewUrl
             && Creator == other.Creator
             && LastUpdatedUtc == other.LastUpdatedUtc
+            && DependenciesKnown == other.DependenciesKnown
             && Dependencies.SequenceEqual(other.Dependencies);
     }
 
@@ -68,11 +85,14 @@ public sealed record WorkshopItem
         hash.Add(Id);
         hash.Add(AppId);
         hash.Add(Title);
+        hash.Add(IsCollection);
         hash.Add(Description);
         hash.Add(FileSize);
+        hash.Add(ContentHandle);
         hash.Add(PreviewUrl);
         hash.Add(Creator);
         hash.Add(LastUpdatedUtc);
+        hash.Add(DependenciesKnown);
         foreach (var dependency in Dependencies)
             hash.Add(dependency);
         return hash.ToHashCode();

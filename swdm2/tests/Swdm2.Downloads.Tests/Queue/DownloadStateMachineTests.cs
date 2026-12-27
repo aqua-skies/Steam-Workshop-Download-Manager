@@ -54,6 +54,16 @@ public sealed class DownloadStateMachineTests
     }
 
     [Fact]
+    public void Preparing_Can_Pause_And_Resume()
+    {
+        var entry = new DownloadTaskEntry(NewTask());
+        entry.TransitionTo(DownloadState.Queued);
+        entry.TransitionTo(DownloadState.Preparing);
+        Assert.True(entry.TryTransitionTo(DownloadState.Preparing, DownloadState.Paused));
+        Assert.True(entry.TryTransitionTo(DownloadState.Paused, DownloadState.Downloading));
+    }
+
+    [Fact]
     public void Failed_Can_Retry_Back_To_Queued()
     {
         var entry = new DownloadTaskEntry(NewTask());
@@ -71,7 +81,6 @@ public sealed class DownloadStateMachineTests
     [InlineData(DownloadState.Queued, DownloadState.Downloading)] // 必须经 Preparing
     [InlineData(DownloadState.Queued, DownloadState.Paused)] // 未开始不能暂停
     [InlineData(DownloadState.Queued, DownloadState.Completed)]
-    [InlineData(DownloadState.Preparing, DownloadState.Paused)] // 准备期不可暂停
     [InlineData(DownloadState.Preparing, DownloadState.Completed)]
     [InlineData(DownloadState.Downloading, DownloadState.Queued)] // 回退
     [InlineData(DownloadState.Paused, DownloadState.Completed)] // 暂停态必须先恢复

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <!-- SP-3 临时驱动：DSH 沙箱 dotnet test 的 testhost 崩（Win32Exception(5)），
+         按 spike/SpikeFlaUiTests 既有模式用 dotnet run 反射执行同一批测试方法。
+         不属于产品工程；交付回执后删除。 -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\tests\Swdm2.Steam.Tests\Swdm2.Steam.Tests.csproj" />
+  </ItemGroup>
+
+</Project>

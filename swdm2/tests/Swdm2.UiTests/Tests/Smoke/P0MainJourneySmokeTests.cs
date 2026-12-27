@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.IO;
 using FlaUI.Core;
 using FlaUI.Core.AutomationElements;
@@ -48,7 +48,7 @@ public sealed class P0MainJourneySmokeTests
             var sw = Stopwatch.StartNew();
             var window = Retry.WhileNull(
                 () => automation.GetDesktop()
-                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell"))?.AsWindow(),
+                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell").And(cf.ByProcessId(app.ProcessId)))?.AsWindow(),
                 TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.2)).Result;
             sw.Stop();
             Assert.NotNull(window);
@@ -57,8 +57,15 @@ public sealed class P0MainJourneySmokeTests
 
             window!.Focus();
 
-            // 导航契约：双导航按钮保留 id 在位且可点击（t3 §3.2 保留表 MainShell_Nav_*)。
-            foreach (var navId in new[] { "MainShell_Nav_ModDetailButton", "MainShell_Nav_DownloadsButton" })
+            // 导航契约（M-IA5 T3 后 R10 保留表=顶栏五钮终态）：
+            // 主页/下载/Mod库/设置=启动即可用；Back=情境钮（栈空禁用=正确行为，
+            // 死钮判定=DeadButton 族按页面上下文断言；顶栏枚举精确集=TopBarContractTests）。
+            // 已随 §1.3 移除：Browse/GameSelect/ModDetail 三常驻钮。
+            foreach (var navId in new[]
+                     {
+                         "MainShell_Nav_HomeButton", "MainShell_Nav_DownloadsButton",
+                         "MainShell_Nav_LibraryButton", "MainShell_Nav_SettingsButton",
+                     })
             {
                 var nav = Retry.WhileNull(
                     () => UiTestHelpers.VisibleElement(window, navId),
@@ -66,11 +73,11 @@ public sealed class P0MainJourneySmokeTests
                 Assert.NotNull(nav);
             }
 
-            // 标题契约：t3 §4.1 "标题含版本号"——当前 MainWindow.Title="SWDM 2.0" 无版本号
-            // （spec 偏差，D5 皮肤期由 visual-20 补版本号到 Title；此处只断言标题存在）。
-            Assert.False(string.IsNullOrWhiteSpace(window.Title));
-            Console.WriteLine($"DIAG journey1 title=\"{window.Title}\" "
-                              + "(版本号入标题=spec §4.1 偏差，D5 补；状态栏连通文本=D5.9 t48)");
+            // Title follows the same built assembly version used by packaging.
+            var appAssembly = System.Reflection.AssemblyName.GetAssemblyName(
+                System.IO.Path.ChangeExtension(UiTestHelpers.ResolveAppExe(), ".dll"));
+            Assert.StartsWith($"SWDM {appAssembly.Version!.ToString(3)}", window.Title);
+            Console.WriteLine($"DIAG journey1 title=\"{window.Title}\"");
 
             UiTestHelpers.DumpTree(window, "journey1 contract");
         }
@@ -99,23 +106,18 @@ public sealed class P0MainJourneySmokeTests
         {
             var window = Retry.WhileNull(
                 () => automation.GetDesktop()
-                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell"))?.AsWindow(),
+                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell").And(cf.ByProcessId(app.ProcessId)))?.AsWindow(),
                 TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.2)).Result;
             Assert.NotNull(window);
             window!.Focus();
 
             // 旅程 3 Layer 1：详情页经「浏览→条目详情」链进入（t67 后产品流程：
             // ModDetail 直达无下载钮=需真实 PublishedFileId;模板=BrowseItemActionsDesktopTests
-            // L51-84)。InvokePattern 命令链口径=前台锁吞物理点击的沙箱兜底（t63 沉淀同族）。
-            var navBrowse = Retry.WhileNull(
-                () => UiTestHelpers.VisibleElement(window, "MainShell_Nav_BrowseButton"),
-                TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
-            Assert.NotNull(navBrowse);
-            navBrowse!.AsButton().Invoke();
-
-            var itemDetail = Retry.WhileNull(
-                () => UiTestHelpers.VisibleElement(window, "WorkshopBrowsePage_Item_DetailButton"),
-                TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
+            // L51-84)。M-IA5 T3：顶栏 Browse 常驻钮已移除，主旅程链公共化=
+            // UiTestHelpers.NavigateToWorkshopBrowse（球体默认卡→GameSelect 确认→
+            // GameHub 工坊分区）。InvokePattern 命令链口径=前台锁吞物理点击的沙箱兜底
+            // （t63 沉淀同族）。
+            var itemDetail = UiTestHelpers.NavigateToWorkshopBrowse(window);
             if (itemDetail is null)
             {
                 Console.WriteLine(
@@ -176,16 +178,8 @@ public sealed class P0MainJourneySmokeTests
                 return;
             }
 
-            // 回详情页（旅程 3：下载页→浏览→条目详情=产品新流程）。
-            Assert.NotNull(navBrowse);
-            navBrowse = Retry.WhileNull(
-                () => UiTestHelpers.VisibleElement(window, "MainShell_Nav_BrowseButton"),
-                TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
-            Assert.NotNull(navBrowse);
-            navBrowse!.AsButton().Invoke();
-            itemDetail = Retry.WhileNull(
-                () => UiTestHelpers.VisibleElement(window, "WorkshopBrowsePage_Item_DetailButton"),
-                TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
+            // 回详情页（旅程 3：下载页→浏览→条目详情=产品新流程，M-IA5 T3 主旅程链）。
+            itemDetail = UiTestHelpers.NavigateToWorkshopBrowse(window);
             Assert.NotNull(itemDetail);
             itemDetail!.AsButton().Invoke();
             var downloadButton = Retry.WhileNull(
@@ -195,58 +189,63 @@ public sealed class P0MainJourneySmokeTests
 
             // 旅程 4 + A9：真实硬件 Enter→行可见延迟计时（N=3）。
             var latencies = new List<double>();
-            var initialRows = window.FindAllDescendants(cf => cf.ByAutomationId("DownloadsPage_TaskList_Item")).Length;
             for (var sample = 1; sample <= 3; sample++)
             {
-                var sw = Stopwatch.StartNew();
-                // 每轮重新解析下载钮：行出现后页面状态变化会使旧元素引用失效
-                // （FlaUI InvalidOperationException stale element，t66 实测样本2 崩）。
-                var downloadBtnForSample = window.FindFirstDescendant(
-                    cf => cf.ByAutomationId("ModDetailPage_DownloadButton"));
-                if (downloadBtnForSample is null)
-                {
-                    Console.WriteLine($"DIAG A9 sample{sample}: download button NOT FOUND");
-                    UiTestHelpers.DumpTree(window, $"a9 sample{sample} button missing");
-                }
+                // Establish this sample's baseline on the actual queue before leaving it.
+                // Rows are appended; a previously visible task cannot satisfy this sample.
+                var queueNavigation = Retry.WhileNull(
+                    () => UiTestHelpers.VisibleElement(window, "MainShell_Nav_DownloadsButton"),
+                    TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(0.2)).Result;
+                Assert.NotNull(queueNavigation);
+                queueNavigation!.AsButton().Invoke();
+                var queueBefore = Retry.WhileNull(
+                    () => UiTestHelpers.VisibleElement(window, "DownloadsPage_TaskList_Items"),
+                    TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(0.2)).Result;
+                Assert.NotNull(queueBefore);
+                var previousTaskCount = queueBefore!.AsListBox().Items.Length;
+
+                // Download automatically navigates to Downloads. Return through the real
+                // browse/detail route for every sample, never reuse an unloaded button.
+                var downloadBtnForSample = UiTestHelpers.NavigateToModDetail(window);
                 Assert.NotNull(downloadBtnForSample);
+                Assert.True(UiTestHelpers.TryClickableBounds(downloadBtnForSample!, out _),
+                    "A9 requires a visible enabled detail download button before timing.");
                 Console.WriteLine(
-                    $"DIAG A9 sample{sample}: button enabled={downloadBtnForSample!.IsEnabled} " +
+                    $"DIAG A9 sample{sample}: previousTasks={previousTaskCount}; " +
+                    $"button enabled={downloadBtnForSample!.IsEnabled} " +
                     $"offscreen={downloadBtnForSample.IsOffscreen} name={downloadBtnForSample.Name}");
-                UiTestHelpers.RealActivateByKey(downloadBtnForSample);   // 硬件 Enter（输入三规则）
+                window.Focus();
+                downloadBtnForSample.Focus();
+                Wait.UntilInputIsProcessed();
                 AutomationElement? row = null;
                 var deadline = DateTime.UtcNow.AddSeconds(20);
+                // Navigation, lookup, diagnostics and focus are setup, outside A9 latency.
+                var sw = Stopwatch.StartNew();
+                Keyboard.Press(VirtualKeyShort.RETURN);
+                Keyboard.Release(VirtualKeyShort.RETURN);
                 while (DateTime.UtcNow < deadline)
                 {
-                    row = window.FindFirstDescendant(cf => cf.ByAutomationId("DownloadsPage_TaskList_Item"));
-                    if (row is not null && window.FindAllDescendants(
-                            cf => cf.ByAutomationId("DownloadsPage_TaskList_Item")).Length > initialRows + sample - 1)
-                        break;
+                    // Resolve the new page and its items anew after automatic navigation.
+                    var queueNow = UiTestHelpers.VisibleElement(window, "DownloadsPage_TaskList_Items");
+                    if (queueNow is not null)
+                    {
+                        var currentTasks = queueNow.AsListBox().Items;
+                        if (currentTasks.Length > previousTaskCount)
+                        {
+                            var newTask = currentTasks[previousTaskCount];
+                            if (UiTestHelpers.TryClickableBounds(newTask, out _))
+                            {
+                                row = newTask;
+                                break;
+                            }
+                        }
+                    }
                     Thread.Sleep(2);
                 }
                 sw.Stop();
-                // 键盘未路由兜底：8s 无行→InvokePattern 验证命令本身（t63 实证命令链可用）。
-                // 命令通过=键盘 Enter 被前台锁吞=环境层→证据降级返回（不诱导为产品 bug）。
-                if (row is null && sample == 1)
-                {
-                    Console.WriteLine(
-                        "DIAG A9: keyboard Enter produced no row in 8s; fallback InvokePattern verify");
-                    try { downloadBtnForSample.AsButton().Invoke(); } catch { }
-                    var fallbackRow = Retry.WhileNull(
-                        () => window.FindFirstDescendant(cf => cf.ByAutomationId("DownloadsPage_TaskList_Item")),
-                        TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(0.2)).Result;
-                    if (fallbackRow is not null)
-                    {
-                        Console.WriteLine(
-                            "ENV-DOWNGRADE: keyboard Enter not routed to command (foreground lock); " +
-                            "download command verified via InvokePattern (t63 evidence); A9 timing " +
-                            "re-run on the desktop channel.");
-                        UiTestHelpers.DumpTree(window, "env-downgrade: keyboard not routed, command OK");
-                        return;
-                    }
-                }
                 Assert.NotNull(row);
                 latencies.Add(sw.Elapsed.TotalMilliseconds);
-                Console.WriteLine($"DIAG A9 sample{sample}: key→row-visible {sw.Elapsed.TotalMilliseconds:F1}ms");
+                Console.WriteLine($"DIAG A9 sample{sample}: key→new-row-visible {sw.Elapsed.TotalMilliseconds:F1}ms");
             }
 
             // A9 断言：全部 ≤150ms（1.x 经验阈值；实测重标定见 calibration_2.md §E）。

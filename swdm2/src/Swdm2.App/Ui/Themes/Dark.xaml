@@ -1,80 +1,86 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <!--
-      Dark.xaml — 暗色主题字典（**v1.4 配色A「薄荷夜」**=t2 visual_system_2.0.md §1.2 v1.4 全表重染，行号级出处见该表）。
-      双资源律：每个颜色令牌落 Color（供 ColorAnimation 阴影/前景动画绑定）+ Brush（供 Fill/Background）。
-      accent 色族按 t2 §1.2 实现裁决（行 82）：键在本文件（与 Light.xaml）各定义一次，
-      避免主题切换时 Accent 残留；Accent.xaml 只放中性阴影色。
-      v1.4 WCAG 实算（math_computation 回执 2026-10-03）：薄荷绿 #3ED598 白字=1.88 ✗ 严重不达标 →
-      **亮底深字糖果风**：text.on_accent=#072B1D（对 accent.500 实算 **8.14** ✓，Refero Rainbow 同族）；
-      暗底 link=薄荷真色（9.87 ✓);warning=品牌明黄 #FFC531(11.73 ✓)。
-      ⚠️[参数待重标定]：全部移植值起点，D5.x 视觉标定实测锁定。
-    -->
-
-    <!-- ===== surface 明度阶梯（墨绿黑 z 轴递进 = 高程地基） ===== -->
-    <Color x:Key="swdm-SurfaceCanvasColor">#0D1511</Color>
-    <SolidColorBrush x:Key="swdm-SurfaceCanvasBrush" Color="{StaticResource swdm-SurfaceCanvasColor}"/>
-    <Color x:Key="swdm-SurfaceCardColor">#14201A</Color>
-    <SolidColorBrush x:Key="swdm-SurfaceCardBrush" Color="{StaticResource swdm-SurfaceCardColor}"/>
-    <Color x:Key="swdm-SurfaceCardHoverColor">#182721</Color>
-    <SolidColorBrush x:Key="swdm-SurfaceCardHoverBrush" Color="{StaticResource swdm-SurfaceCardHoverColor}"/>
-    <Color x:Key="swdm-SurfaceInputColor">#1C2E26</Color>
-    <SolidColorBrush x:Key="swdm-SurfaceInputBrush" Color="{StaticResource swdm-SurfaceInputColor}"/>
-    <Color x:Key="swdm-SurfaceRaisedColor">#22362C</Color>
-    <SolidColorBrush x:Key="swdm-SurfaceRaisedBrush" Color="{StaticResource swdm-SurfaceRaisedColor}"/>
-    <Color x:Key="swdm-SurfaceSelectedColor">#1E3A2C</Color>
-    <SolidColorBrush x:Key="swdm-SurfaceSelectedBrush" Color="{StaticResource swdm-SurfaceSelectedColor}"/>
-
-    <!-- ===== stroke 描边阶梯（描边 3:1 豁免；视觉边界值） ===== -->
-    <Color x:Key="swdm-StrokeHairlineColor">#22362C</Color>
-    <SolidColorBrush x:Key="swdm-StrokeHairlineBrush" Color="{StaticResource swdm-StrokeHairlineColor}"/>
-    <Color x:Key="swdm-StrokeCardColor">#2A3A31</Color>
-    <SolidColorBrush x:Key="swdm-StrokeCardBrush" Color="{StaticResource swdm-StrokeCardColor}"/>
-    <Color x:Key="swdm-StrokeInputColor">#37513F</Color>
-    <SolidColorBrush x:Key="swdm-StrokeInputBrush" Color="{StaticResource swdm-StrokeInputColor}"/>
-    <Color x:Key="swdm-StrokeHoverColor">#46584B</Color>
-    <SolidColorBrush x:Key="swdm-StrokeHoverBrush" Color="{StaticResource swdm-StrokeHoverColor}"/>
-    <Color x:Key="swdm-StrokeFocusColor">#3ED598</Color>  <!-- = accent.500（t2 §1.2 stroke.focus） -->
-    <SolidColorBrush x:Key="swdm-StrokeFocusBrush" Color="{StaticResource swdm-StrokeFocusColor}"/>
-
-    <!-- ===== text 文本阶梯（v1.4 实算全达标） ===== -->
-    <Color x:Key="swdm-TextPrimaryColor">#E8F5EE</Color>
-    <SolidColorBrush x:Key="swdm-TextPrimaryBrush" Color="{StaticResource swdm-TextPrimaryColor}"/>
-    <Color x:Key="swdm-TextSecondaryColor">#9FB8AB</Color>
-    <SolidColorBrush x:Key="swdm-TextSecondaryBrush" Color="{StaticResource swdm-TextSecondaryColor}"/>
-    <Color x:Key="swdm-TextTertiaryColor">#6E8579</Color>
-    <SolidColorBrush x:Key="swdm-TextTertiaryBrush" Color="{StaticResource swdm-TextTertiaryColor}"/>
-    <Color x:Key="swdm-TextDisabledColor">#4A5A50</Color>
-    <SolidColorBrush x:Key="swdm-TextDisabledBrush" Color="{StaticResource swdm-TextDisabledColor}"/>
-    <!-- v1.4:强调色上的深字（薄荷绿饱和=白字 1.88 ✗→深字 8.14 ✓ 糖果风） -->
-    <Color x:Key="swdm-TextOnAccentColor">#072B1D</Color>
+    <!-- Nov 2026 console palette: default blue-black glass. Text stays opaque; alpha belongs to material layers. -->
+    <Color x:Key="swdm-TextOnAccentColor">#061422</Color>
     <SolidColorBrush x:Key="swdm-TextOnAccentBrush" Color="{StaticResource swdm-TextOnAccentColor}"/>
-
-    <!-- ===== link 链接语义色（暗底薄荷真色 9.87/11.06 ✓） ===== -->
-    <Color x:Key="swdm-LinkDefaultColor">#3ED598</Color>
-    <SolidColorBrush x:Key="swdm-LinkDefaultBrush" Color="{StaticResource swdm-LinkDefaultColor}"/>
-    <Color x:Key="swdm-LinkHoverColor">#59DFA6</Color>
-    <SolidColorBrush x:Key="swdm-LinkHoverBrush" Color="{StaticResource swdm-LinkHoverColor}"/>
-
-    <!-- ===== 语义色 ===== -->
-    <Color x:Key="swdm-Success500Color">#43B581</Color>
-    <SolidColorBrush x:Key="swdm-Success500Brush" Color="{StaticResource swdm-Success500Color}"/>
-    <Color x:Key="swdm-Danger500Color">#F04747</Color>
-    <SolidColorBrush x:Key="swdm-Danger500Brush" Color="{StaticResource swdm-Danger500Color}"/>
-    <!-- v1.4:品牌明黄（11.73 ✓）=配色A 点缀色 -->
-    <Color x:Key="swdm-Warning500Color">#FFC531</Color>
-    <SolidColorBrush x:Key="swdm-Warning500Brush" Color="{StaticResource swdm-Warning500Color}"/>
-
-    <!-- ===== accent 色族（薄荷绿三阶：悬停更亮/主强调真色/按下） =====
-         v1.4:accent.500=#3ED598 品牌薄荷真色（用户亲定）;配 text.on_accent 深字；
-         白字仅非文本语义位=light 的 accent.deep #15835A(4.74,见 Light.xaml 注）。 -->
-    <Color x:Key="swdm-Accent400Color">#6FE9B7</Color>
+    <Color x:Key="swdm-Accent400Color">#9BEAFF</Color>
     <SolidColorBrush x:Key="swdm-Accent400Brush" Color="{StaticResource swdm-Accent400Color}"/>
-    <Color x:Key="swdm-Accent500Color">#3ED598</Color>
+    <Color x:Key="swdm-Accent500Color">#5BD7FF</Color>
     <SolidColorBrush x:Key="swdm-Accent500Brush" Color="{StaticResource swdm-Accent500Color}"/>
-    <Color x:Key="swdm-Accent600Color">#2FB57F</Color>
+    <Color x:Key="swdm-Accent600Color">#38B8E8</Color>
     <SolidColorBrush x:Key="swdm-Accent600Brush" Color="{StaticResource swdm-Accent600Color}"/>
-    <!-- 品牌色阴影（PCL2 签名：阴影用品牌色而非黑色；= accent.500 薄荷） -->
-    <Color x:Key="swdm-AccentShadowColor">#3ED598</Color>
+    <Color x:Key="swdm-GlassShadowColor">#000000</Color>
+    <SolidColorBrush x:Key="swdm-GlassShadowBrush" Color="{StaticResource swdm-GlassShadowColor}"/>
+    <Color x:Key="swdm-SurfaceCanvasColor">#060B16</Color>
+    <SolidColorBrush x:Key="swdm-SurfaceCanvasBrush" Color="{StaticResource swdm-SurfaceCanvasColor}"/>
+    <Color x:Key="swdm-SurfaceCardColor">#CC102039</Color>
+    <SolidColorBrush x:Key="swdm-SurfaceCardBrush" Color="{StaticResource swdm-SurfaceCardColor}"/>
+    <Color x:Key="swdm-SurfaceCardHoverColor">#E0182B49</Color>
+    <SolidColorBrush x:Key="swdm-SurfaceCardHoverBrush" Color="{StaticResource swdm-SurfaceCardHoverColor}"/>
+    <Color x:Key="swdm-SurfaceInputColor">#EB101C30</Color>
+    <SolidColorBrush x:Key="swdm-SurfaceInputBrush" Color="{StaticResource swdm-SurfaceInputColor}"/>
+    <Color x:Key="swdm-SurfaceRaisedColor">#CC16304C</Color>
+    <SolidColorBrush x:Key="swdm-SurfaceRaisedBrush" Color="{StaticResource swdm-SurfaceRaisedColor}"/>
+    <Color x:Key="swdm-SurfaceSelectedColor">#CC174568</Color>
+    <SolidColorBrush x:Key="swdm-SurfaceSelectedBrush" Color="{StaticResource swdm-SurfaceSelectedColor}"/>
+    <Color x:Key="swdm-StrokeHairlineColor">#334D85AC</Color>
+    <SolidColorBrush x:Key="swdm-StrokeHairlineBrush" Color="{StaticResource swdm-StrokeHairlineColor}"/>
+    <Color x:Key="swdm-StrokeCardColor">#4D5A90B9</Color>
+    <SolidColorBrush x:Key="swdm-StrokeCardBrush" Color="{StaticResource swdm-StrokeCardColor}"/>
+    <Color x:Key="swdm-StrokeInputColor">#805781A4</Color>
+    <SolidColorBrush x:Key="swdm-StrokeInputBrush" Color="{StaticResource swdm-StrokeInputColor}"/>
+    <Color x:Key="swdm-StrokeHoverColor">#9BEAFF</Color>
+    <SolidColorBrush x:Key="swdm-StrokeHoverBrush" Color="{StaticResource swdm-StrokeHoverColor}"/>
+    <Color x:Key="swdm-StrokeFocusColor">#5BD7FF</Color>
+    <SolidColorBrush x:Key="swdm-StrokeFocusBrush" Color="{StaticResource swdm-StrokeFocusColor}"/>
+    <Color x:Key="swdm-TextPrimaryColor">#EAF3FF</Color>
+    <SolidColorBrush x:Key="swdm-TextPrimaryBrush" Color="{StaticResource swdm-TextPrimaryColor}"/>
+    <Color x:Key="swdm-TextSecondaryColor">#A2B5CF</Color>
+    <SolidColorBrush x:Key="swdm-TextSecondaryBrush" Color="{StaticResource swdm-TextSecondaryColor}"/>
+    <Color x:Key="swdm-TextTertiaryColor">#829AB8</Color>
+    <SolidColorBrush x:Key="swdm-TextTertiaryBrush" Color="{StaticResource swdm-TextTertiaryColor}"/>
+    <Color x:Key="swdm-TextDisabledColor">#647A94</Color>
+    <SolidColorBrush x:Key="swdm-TextDisabledBrush" Color="{StaticResource swdm-TextDisabledColor}"/>
+    <Color x:Key="swdm-LinkDefaultColor">#5BD7FF</Color>
+    <SolidColorBrush x:Key="swdm-LinkDefaultBrush" Color="{StaticResource swdm-LinkDefaultColor}"/>
+    <Color x:Key="swdm-LinkHoverColor">#9BEAFF</Color>
+    <SolidColorBrush x:Key="swdm-LinkHoverBrush" Color="{StaticResource swdm-LinkHoverColor}"/>
+    <Color x:Key="swdm-Success500Color">#6DD9B0</Color>
+    <SolidColorBrush x:Key="swdm-Success500Brush" Color="{StaticResource swdm-Success500Color}"/>
+    <Color x:Key="swdm-Danger500Color">#FF8D99</Color>
+    <SolidColorBrush x:Key="swdm-Danger500Brush" Color="{StaticResource swdm-Danger500Color}"/>
+    <Color x:Key="swdm-Warning500Color">#FFD175</Color>
+    <SolidColorBrush x:Key="swdm-Warning500Brush" Color="{StaticResource swdm-Warning500Color}"/>
+    <Color x:Key="swdm-AccentShadowColor">#112A49</Color>
     <SolidColorBrush x:Key="swdm-AccentShadowBrush" Color="{StaticResource swdm-AccentShadowColor}"/>
+    <Color x:Key="swdm-GlassPanelColor">#CC102039</Color>
+    <SolidColorBrush x:Key="swdm-GlassPanelBrush" Color="{StaticResource swdm-GlassPanelColor}"/>
+    <Color x:Key="swdm-GlassReadingColor">#EB101C30</Color>
+    <SolidColorBrush x:Key="swdm-GlassReadingBrush" Color="{StaticResource swdm-GlassReadingColor}"/>
+    <Color x:Key="swdm-GlassEdgeTopColor">#668ACFFF</Color>
+    <SolidColorBrush x:Key="swdm-GlassEdgeTopBrush" Color="{StaticResource swdm-GlassEdgeTopColor}"/>
+    <Color x:Key="swdm-GlassEdgeBottomColor">#334D85AC</Color>
+    <SolidColorBrush x:Key="swdm-GlassEdgeBottomBrush" Color="{StaticResource swdm-GlassEdgeBottomColor}"/>
+    <Color x:Key="swdm-SphereFrontLineColor">#B35BD7FF</Color>
+    <SolidColorBrush x:Key="swdm-SphereFrontLineBrush" Color="{StaticResource swdm-SphereFrontLineColor}"/>
+    <Color x:Key="swdm-SphereBackLineColor">#295B9CC4</Color>
+    <SolidColorBrush x:Key="swdm-SphereBackLineBrush" Color="{StaticResource swdm-SphereBackLineColor}"/>
+    <Color x:Key="swdm-SphereNodeColor">#9BEAFF</Color>
+    <SolidColorBrush x:Key="swdm-SphereNodeBrush" Color="{StaticResource swdm-SphereNodeColor}"/>
+    <LinearGradientBrush x:Key="swdm-GlassEdgeBrush" StartPoint="0,0" EndPoint="0.8,1">
+        <GradientStop Offset="0" Color="{StaticResource swdm-GlassEdgeTopColor}"/>
+        <GradientStop Offset="1" Color="{StaticResource swdm-GlassEdgeBottomColor}"/>
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="swdm-GlassHighlightBrush" StartPoint="0,0" EndPoint="0,1">
+        <GradientStop Offset="0" Color="#338ACFFF"/>
+        <GradientStop Offset="0.7" Color="Transparent"/>
+    </LinearGradientBrush>
+    <RadialGradientBrush x:Key="swdm-SceneGlowBrush" Center="0.5,0.5" GradientOrigin="0.5,0.5" RadiusX="0.5" RadiusY="0.5">
+        <GradientStop Offset="0" Color="#CC112A49"/>
+        <GradientStop Offset="1" Color="Transparent"/>
+    </RadialGradientBrush>
+    <RadialGradientBrush x:Key="swdm-SceneGlowSecondaryBrush" Center="0.5,0.5" GradientOrigin="0.5,0.5" RadiusX="0.5" RadiusY="0.5">
+        <GradientStop Offset="0" Color="#55144368"/>
+        <GradientStop Offset="1" Color="Transparent"/>
+    </RadialGradientBrush>
 </ResourceDictionary>

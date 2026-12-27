@@ -8,7 +8,7 @@ namespace Swdm2.Steam.Workshop;
 /// <param name="SearchText">搜索词（storesearch term)。空=InvalidConfiguration 直拒。</param>
 /// <param name="Tag">标签筛选（storesearch 不支持=诚实透传，社区源 D5.x 才生效）。</param>
 /// <param name="Author">作者筛选（同上）。</param>
-/// <param name="SortKey">排序键。</param>
+/// <param name="SortKey">排序键（默认 Subscribers=SN-2 与服务端端点默认 totaluniquesubscribers 口径统一；Title 无服务端排序键，显式传 Title 时社区源保持端点默认序并诚实降级）。</param>
 /// <param name="SortDescending">降序。</param>
 /// <param name="Page">页号（1 基）。</param>
 /// <param name="PageSize">每页大小（0=全部）。</param>
@@ -16,7 +16,7 @@ public sealed record WorkshopBrowseQuery(
     string? SearchText = null,
     string? Tag = null,
     string? Author = null,
-    WorkshopBrowseSortKey SortKey = WorkshopBrowseSortKey.Title,
+    WorkshopBrowseSortKey SortKey = WorkshopBrowseSortKey.Subscribers, // SN-2:与服务端端点默认 totaluniquesubscribers 口径统一；Title 无服务端排序键故默认不取（显式传 Title=端点默认序+诚实降级，见 CommunityWorkshopBrowseSource.LastSortDegraded）
     bool SortDescending = false,
     int Page = 1,
     int PageSize = 100)

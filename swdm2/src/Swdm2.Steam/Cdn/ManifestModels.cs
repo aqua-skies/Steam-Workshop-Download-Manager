@@ -1,4 +1,4 @@
-using Swdm2.Core.Domain;
+﻿using Swdm2.Core.Domain;
 
 namespace Swdm2.Steam.Cdn;
 
@@ -17,6 +17,12 @@ public sealed record ManifestHandle(
     IReadOnlyList<ManifestFile> Files,
     ulong TotalUncompressedSize)
 {
+    public ulong? ResolvedWorkshopItemId { get; init; }
+    public uint? ResolvedConsumerAppId { get; init; }
+    public ulong? ResolvedContentHandle { get; init; }
+    public ulong? ResolvedRemoteSize { get; init; }
+    public DateTime? ResolvedRemoteUpdatedUtc { get; init; }
+
     /// <summary>是否 HTTP 直链文件（非 chunk 路径；UI/下载层需区分提示）。</summary>
     public bool IsDirectLink => !string.IsNullOrEmpty(DirectFileUrl);
 
@@ -31,7 +37,10 @@ public sealed record ManifestFile(
     string FileName,
     ulong TotalSize,
     string FileHashHex,
-    IReadOnlyList<ManifestChunk> Chunks);
+    IReadOnlyList<ManifestChunk> Chunks)
+{
+    public bool IsDirectory { get; init; }
+}
 
 /// <summary>
 /// chunk 描述（不可变；ChunkId 原始 SHA-1 字节+Checksum=Adler32 校验，
@@ -82,4 +91,9 @@ public sealed record PubFileSummary(
     string? FileUrl,
     ulong HContentFile,
     bool IsCollection,
-    IReadOnlyList<ulong> ChildIds);
+    IReadOnlyList<ulong> ChildIds)
+{
+    public uint? ConsumerAppId { get; init; }
+    public ulong? RemoteSize { get; init; }
+    public DateTime? RemoteUpdatedUtc { get; init; }
+}

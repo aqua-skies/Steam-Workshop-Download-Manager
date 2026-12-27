@@ -31,17 +31,23 @@ public sealed class ModDetailStickyDownloadButtonTests
         {
             var window = Retry.WhileNull(
                 () => automation.GetDesktop()
-                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell"))?.AsWindow(),
+                    .FindFirstDescendant(cf => cf.ByAutomationId("MainShell").And(cf.ByProcessId(app.ProcessId)))?.AsWindow(),
                 TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(0.2)).Result;
             Assert.NotNull(window);
             window!.Focus();
-            System.Threading.Thread.Sleep(1200); // 切页编排四相
 
-            var navDetail = Retry.WhileNull(
-                () => UiTestHelpers.VisibleElement(window, "MainShell_Nav_ModDetailButton"),
-                TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(0.2)).Result;
-            Assert.NotNull(navDetail);
-            navDetail!.AsButton().Invoke();
+            // M-IA5 T2（§1.2 D-10 方案 A）：顶栏 ModDetail 常驻钮已移除——
+            // 详情页=「浏览条目→详情」产品链（UiTestHelpers.NavigateToModDetail，
+            // InvokePattern 命令链口径同 t63 沙箱沉淀）。
+            // 环境降级门（与 P0_10/BrowseRealSource 同族）：真源网络不可达 ⇒
+            // 浏览条目未物料化 ⇒ 粘钮几何断言需要真条目详情页。失败链须明确原因显示（验收 3）。
+            var detailEntry = UiTestHelpers.NavigateToModDetail(window);
+            if (detailEntry is null)
+            {
+                Assert.NotNull(UiTestHelpers.VisibleElement(window, "WorkshopBrowsePage_ErrorBanner"));
+                Console.WriteLine("ENV-DOWNGRADE: 详情链真源不可达（浏览条目未物料化）——粘钮几何断言需真条目详情页");
+                return;
+            }
 
             var btn = Retry.WhileNull(
                 () => UiTestHelpers.VisibleElement(window, "ModDetailPage_DownloadButton"),

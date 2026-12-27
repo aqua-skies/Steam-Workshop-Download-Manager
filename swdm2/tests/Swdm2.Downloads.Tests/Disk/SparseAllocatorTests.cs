@@ -9,12 +9,13 @@ namespace Swdm2.Downloads.Tests.Disk;
 /// - exFAT 降级：注入假卷探测（不支持稀疏）→SetLengthFallback+长度正确
 /// - 稀疏只用于下载期文件：既有内容文件拒绝（D8 不可逆护栏）
 /// - 真卷探测：NTFS 上了 SparseFlag（沙箱所在卷=NTFS 实测标注，非硬断言）
+/// - DL-9：temp 根=TempRoot 可写基目录注入（根除系统 temp ACL 假红门族）
 /// </summary>
 [Trait("Category", "Downloads")]
 public sealed class SparseAllocatorTests
 {
     private static string TempDir()
-        => Path.Combine(Path.GetTempPath(), "swdm-d46-" + Guid.NewGuid().ToString("N")[..8]);
+        => TempRoot.NewDir("swdm-d46-"); // DL-9: 可写基目录注入（系统 temp→AppContext.BaseDirectory\dltmp）
 
     /// <summary>偏移直写无拼接：创建即全长，三段乱序偏移写入逐字节正确。</summary>
     [Fact]
@@ -92,7 +93,7 @@ public sealed class SparseAllocatorTests
     public void Real_Volume_Probe_Returns_Boolean()
     {
         var probe = new VolumeCapabilityProbe();
-        var supports = probe.SupportsSparseFiles(Path.GetTempPath());
+        var supports = probe.SupportsSparseFiles(TempRoot.Root); // DL-9: 基目录卷探测（与系统 temp 同卷，真值不变）
         // 沙箱/开发机=NTFS（实测真值记录，不硬断言；结构化标签供降级路径判别）
         Console.WriteLine($"[VOLUME-PROBE] temp supports sparse files: {supports} " +
                           "(NTFS 期望 true;其他卷型=降级路径环境)");
@@ -114,5 +115,19 @@ public sealed class SparseAllocatorTests
         await writer.WriteAtAsync(100, data);
         var read = await writer.ReadAtAsync(100, 5);
         Assert.Equal(data, read);
+    }
+
+    /// <summary>DL-9 门控：测试基目录可写且非系统 temp（ACL 假红根因消除的结构性证据）。</summary>
+    [Fact]
+    public async Task TempRoot_Base_Dir_Is_Writable_And_Not_System_Temp()
+    {
+        Assert.NotEqual(
+            Path.GetFullPath(Path.GetTempPath()).TrimEnd('\\', '/'),
+            Path.GetFullPath(TempRoot.Root).TrimEnd('\\', '/'));
+
+        var dir = TempRoot.NewDir("swdm-dl9-gate-");
+        var path = Path.Combine(dir, "gate.bin");
+        await File.WriteAllBytesAsync(path, new byte[] { 1, 2, 3 });
+        Assert.Equal(new byte[] { 1, 2, 3 }, await File.ReadAllBytesAsync(path));
     }
 }

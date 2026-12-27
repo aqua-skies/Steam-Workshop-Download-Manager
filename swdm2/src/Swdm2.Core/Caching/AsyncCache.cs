@@ -15,16 +15,24 @@ public sealed class AsyncCache<TKey, TValue> : IAsyncCache<TKey, TValue> where T
     /// <summary>取该键的信号量（常驻：ConcurrentDictionary + SemaphoreSlim 防击穿，spec §3.1.2）。</summary>
     private readonly ConcurrentDictionary<TKey, SemaphoreSlim> _inflightLocks = new();
     private readonly Func<TValue, TValue> _clone;
+    /// <summary>实例默认 TTL（C6.1）：GetOrAddAsync 未传逐调用 ttl 时回落；null=无默认（双 null 抛 ArgumentException）。</summary>
+    private readonly TimeSpan? _defaultTtl;
 
     /// <param name="clone">深拷贝策略；默认 = JSON 往返克隆（BCL System.Text.Json）。</param>
-    public AsyncCache(Func<TValue, TValue>? clone = null)
+    /// <param name="defaultTtl">实例默认 TTL（C6.1）；null=维持现状语义“必须显式传 ttl”。</param>
+    public AsyncCache(Func<TValue, TValue>? clone = null, TimeSpan? defaultTtl = null)
     {
         _clone = clone ?? JsonDeepClone;
+        _defaultTtl = defaultTtl;
     }
 
-    public async Task<TValue?> GetOrAddAsync(TKey key, Func<CancellationToken, Task<TValue>> factory, TimeSpan ttl, CancellationToken ct = default)
+    public async Task<TValue?> GetOrAddAsync(TKey key, Func<CancellationToken, Task<TValue>> factory, TimeSpan? ttl = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(factory);
+
+        // C6.1 TTL 解析：逐调用参数优先，null 回落实例默认；双 null 抛 ArgumentException（防静默无限缓存——不吞异常纪律）
+        var effectiveTtl = ttl ?? _defaultTtl
+            ?? throw new ArgumentException("未提供 TTL：既无调用参数也无实例默认值。", nameof(ttl));
 
         // 1. 快速路径：命中且未过期
         if (TryGetFreshEntry(key, out var value))
@@ -45,7 +53,7 @@ public sealed class AsyncCache<TKey, TValue> : IAsyncCache<TKey, TValue> where T
             // 5. 入缓存：**存克隆**（生产侧隔离——调用方事后修改原对象不污染缓存）;
             //    返回**调用方的原对象**（归属权本就在调用方）。
             //    命中路径另克隆出口（消费侧隔离）——双向隔离因 C5（null 也缓存：负缓存，避免空结果反复击穿后端）
-            _entries[key] = new CacheEntry(CloneSafe(produced), DateTimeOffset.UtcNow + ttl);
+            _entries[key] = new CacheEntry(CloneSafe(produced), DateTimeOffset.UtcNow + effectiveTtl);
             return produced;
         }
         finally

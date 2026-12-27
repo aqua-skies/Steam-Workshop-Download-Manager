@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -39,14 +39,15 @@ public sealed class ModDetailPageViewModelTests
     private static ModDetailPageViewModel NewVm(
         ISteamWebApiClient? api,
         ICommunitySource? community = null,
-        ICommentSource? comments = null)
+        ICommentSource? comments = null,
+        DownloadQueue? queue = null)
     {
         var paths = new PathService(PathMode.Portable, AppContext.BaseDirectory);
         var bus = new DownloadEventBus(100);
         var downloads = new DownloadsPageViewModel(bus);
         var provider = new DownloadProviderRouter(StubProvider.Instance, StubProvider.Instance, bus);
         var scheduler = new DownloadScheduler(new DownloadQueue(), (e, ct) => Task.FromResult(true), 1);
-        return new ModDetailPageViewModel(paths, new DownloadQueue(), downloads,
+        return new ModDetailPageViewModel(paths, queue ?? new DownloadQueue(), downloads,
             provider, scheduler, navigateToDownloads: null,
             api, community, comments);
     }
@@ -64,7 +65,7 @@ public sealed class ModDetailPageViewModelTests
         });
         var vm = NewVm(api);
 
-        await vm.LoadDetailAsync();
+        await vm.LoadDetailAsync(17906);
 
         Assert.Equal("API", vm.DependenciesSource);
         Assert.Equal(2, vm.DependencyRows.Count);
@@ -76,6 +77,32 @@ public sealed class ModDetailPageViewModelTests
         Assert.Empty(vm.ErrorMessage);
     }
 
+    [WpfFact]
+    public async Task Missing_Dependency_Metadata_Is_Not_Labelled_As_No_Prerequisites()
+    {
+        var item = new WorkshopItem(new(17906), new(4000), "Test Mod");
+        var vm = NewVm(new StubApi(item));
+
+        await vm.LoadDetailAsync(17906);
+
+        Assert.Equal("API（未提供依赖）", vm.DependenciesSource);
+        Assert.Empty(vm.DependencyRows);
+        Assert.Empty(vm.ErrorMessage);
+    }
+
+    [WpfFact]
+    public async Task Explicit_Empty_Dependency_Metadata_Is_Labelled_As_No_Prerequisites()
+    {
+        var item = new WorkshopItem(new(17906), new(4000), "Test Mod", Array.Empty<PublishedFileId>());
+        var vm = NewVm(new StubApi(item));
+
+        await vm.LoadDetailAsync(17906);
+
+        Assert.Equal("API（无前置）", vm.DependenciesSource);
+        Assert.Empty(vm.DependencyRows);
+        Assert.Empty(vm.ErrorMessage);
+    }
+
     /// <summary>验收②:API 失败=整页错误态+诚实（不造假）。</summary>
     [WpfFact]
     public async Task Api_Failure_Shows_Page_Error_With_Retry()
@@ -83,7 +110,7 @@ public sealed class ModDetailPageViewModelTests
         var api = new StubApi(fail: SteamError.Network);
         var vm = NewVm(api);
 
-        await vm.LoadDetailAsync();
+        await vm.LoadDetailAsync(17906);
 
         Assert.False(vm.IsLoading);
         Assert.Contains("详情加载失败", vm.ErrorMessage);
@@ -108,7 +135,7 @@ public sealed class ModDetailPageViewModelTests
         });
         var vm = NewVm(api, community);
 
-        await vm.LoadDetailAsync();
+        await vm.LoadDetailAsync(17906);
 
         Assert.Equal("社区回退", vm.CreatorSource);
         Assert.Equal("社区回退", vm.DescriptionSource);
@@ -128,7 +155,7 @@ public sealed class ModDetailPageViewModelTests
         var community = new StubCommunity(fail: SteamError.Network);
         var vm = NewVm(api, community);
 
-        await vm.LoadDetailAsync();
+        await vm.LoadDetailAsync(17906);
 
         Assert.Equal("字段缺失", vm.CreatorSource);
         Assert.Equal("字段缺失", vm.DescriptionSource);
@@ -147,7 +174,7 @@ public sealed class ModDetailPageViewModelTests
         });
         var vm = NewVm(api, comments: new StubComments(Array.Empty<WorkshopComment>()));
 
-        await vm.LoadDetailAsync();
+        await vm.LoadDetailAsync(17906);
 
         Assert.Equal(2, vm.Conflicts.Count);
         Assert.Contains(vm.Conflicts, c => c.Display.Contains("自引用"));
@@ -172,7 +199,7 @@ public sealed class ModDetailPageViewModelTests
         });
         var vm = NewVm(api, comments: new StubComments(Array.Empty<WorkshopComment>()));
 
-        await vm.LoadDetailAsync();
+        await vm.LoadDetailAsync(17906);
 
         Assert.Contains(vm.Conflicts, c => c.Display.Contains("循环依赖"));
     }
@@ -187,7 +214,7 @@ public sealed class ModDetailPageViewModelTests
         });
         var vm = NewVm(api, comments: new StubComments(fail: SteamError.RateLimited));
 
-        await vm.LoadDetailAsync();
+        await vm.LoadDetailAsync(17906);
 
         Assert.Contains("限流", vm.CommentsStatus);
         Assert.Empty(vm.Comments);
@@ -207,7 +234,7 @@ public sealed class ModDetailPageViewModelTests
             new WorkshopComment { Author = "A", Time = "2026-01-01 10:00", Content = "hello" },
         }));
 
-        await vm.LoadDetailAsync();
+        await vm.LoadDetailAsync(17906);
 
         Assert.Equal("1 条评论", vm.CommentsStatus);
         Assert.Single(vm.Comments); // [arch-20 补] xUnit2013 trivial 修+归属注（t48 warnaserror 门）
@@ -264,10 +291,70 @@ public sealed class ModDetailPageViewModelTests
         Assert.Equal(string.Empty, CommunityCommentParser.ParseDescription(null));
     }
 
+    [WpfFact]
+    public async Task Missing_Selection_Never_Requests_Or_Queues_A_Default_Item()
+    {
+        var api = new StubApi(new WorkshopItem(new(17906), new(4000), "unused"));
+        var queue = new DownloadQueue();
+        var vm = NewVm(api, queue: queue);
+        await vm.LoadDetailAsync();
+        Assert.Equal(0, api.RequestCount);
+        Assert.False(vm.DownloadCommand.CanExecute(null));
+        await vm.DownloadAsync(); // Execute bypass must also be safe.
+        Assert.Equal(0, queue.PendingCount);
+        Assert.NotEmpty(vm.ErrorMessage);
+    }
+
+    [WpfFact]
+    public async Task Missing_Game_Or_Mismatched_Item_Cannot_Be_Downloaded()
+    {
+        foreach (var item in new[] {
+            new WorkshopItem(new(123), null!, "missing game"),
+            new WorkshopItem(new(456), new(550), "wrong item") })
+        {
+            var queue = new DownloadQueue();
+            var vm = NewVm(new StubApi(item), queue: queue);
+            await vm.LoadDetailAsync(123);
+            Assert.Null(vm.Item);
+            Assert.False(vm.DownloadCommand.CanExecute(null));
+            await vm.DownloadAsync();
+            Assert.Equal(0, queue.PendingCount);
+            Assert.NotEmpty(vm.ErrorMessage);
+        }
+    }
+
+    [WpfFact]
+    public async Task Successful_Explicit_Selection_Queues_That_Exact_Item_And_Game()
+    {
+        var item = new WorkshopItem(new(123), new(550), "selected");
+        var queue = new DownloadQueue();
+        var vm = NewVm(new StubApi(item), queue: queue);
+        await vm.LoadDetailAsync(123);
+        Assert.True(vm.DownloadCommand.CanExecute(null));
+        await vm.DownloadAsync();
+        Assert.True(queue.TryDequeue(out var entry));
+        Assert.Equal(item, entry!.Task.Item);
+        Assert.Equal(item.AppId, entry.Task.AppId);
+    }
+
+    [WpfFact]
+    public async Task Failed_New_Selection_Clears_Previous_Downloadable_Metadata()
+    {
+        var queue = new DownloadQueue();
+        var vm = NewVm(new StubApi(new WorkshopItem(new(123), new(550), "selected")), queue: queue);
+        await vm.LoadDetailAsync(123);
+        await vm.LoadDetailAsync(456); // source response cannot match the new selection.
+        Assert.Null(vm.Item);
+        Assert.False(vm.DownloadCommand.CanExecute(null));
+        await vm.DownloadAsync();
+        Assert.Equal(0, queue.PendingCount);
+    }
+
     // ---- Stubs ----
 
     private sealed class StubApi : ISteamWebApiClient
     {
+        public int RequestCount { get; private set; }
         private readonly WorkshopItem? _item;
         private readonly SteamError? _fail;
         private readonly IReadOnlyList<WorkshopItem> _batchItems;
@@ -281,9 +368,12 @@ public sealed class ModDetailPageViewModelTests
 
         public Task<Result<WorkshopItem, SteamError>> GetPublishedFileDetailsAsync(
             PublishedFileId id, CancellationToken ct = default)
-            => _fail is { } e
+        {
+            RequestCount++;
+            return _fail is { } e
                 ? Task.FromResult(Result<WorkshopItem, SteamError>.Fail(e))
                 : Task.FromResult(Result<WorkshopItem, SteamError>.Ok(_item!));
+        }
 
         public Task<Result<IReadOnlyList<WorkshopItem>, SteamError>> GetPublishedFileDetailsBatchAsync(
             IReadOnlyList<PublishedFileId> ids, CancellationToken ct = default)

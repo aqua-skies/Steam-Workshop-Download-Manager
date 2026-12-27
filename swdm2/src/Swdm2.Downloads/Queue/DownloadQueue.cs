@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Threading.Channels;
 using Swdm2.Core.Domain;
+using Swdm2.Downloads.Events;
 
 namespace Swdm2.Downloads.Queue;
 
@@ -16,6 +17,16 @@ public sealed class DownloadQueue : IDownloadQueue
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
 
     private readonly ConcurrentDictionary<DownloadTaskId, DownloadTaskEntry> _entries = new();
+    private readonly IDownloadEventBus? _bus;
+
+    public DownloadQueue(IDownloadEventBus? bus = null) => _bus = bus;
+
+    private void ReportQueued(DownloadTaskEntry entry)
+    {
+        lock (entry.SyncRoot)
+            if (entry.State == DownloadState.Queued)
+                _ = _bus?.ReportProgressAsync(entry.Task.Id, 0, entry.Task.TotalBytes ?? entry.Task.Item.FileSize, DownloadState.Queued);
+    }
 
     public int PendingCount
     {
@@ -29,12 +40,14 @@ public sealed class DownloadQueue : IDownloadQueue
     public async ValueTask<DownloadTaskEntry> EnqueueAsync(DownloadTask task, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(task);
+        ct.ThrowIfCancellationRequested();
         // 注册表幂等：重复入队或终态任务重新入队均拒（重试走 RequeueAsync 保持状态连续）
         if (_entries.ContainsKey(task.Id))
             throw new InvalidOperationException($"任务已存在于队列注册表，禁止重复/终态重入：task id={task.Id}");
         var entry = new DownloadTaskEntry(task);
         entry.TransitionTo(DownloadState.Queued); // 入队自动进队列（Pending→Queued，非法态抛异常可测）
         _entries[task.Id] = entry;
+        ReportQueued(entry);
         await _channel.Writer.WriteAsync(entry, ct).ConfigureAwait(false);
         return entry;
     }
@@ -42,7 +55,9 @@ public sealed class DownloadQueue : IDownloadQueue
     public async ValueTask RequeueAsync(DownloadTaskEntry entry, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(entry);
+        ct.ThrowIfCancellationRequested();
         entry.TransitionTo(DownloadState.Queued); // Failed→Queued（非法态抛异常可测）
+        ReportQueued(entry);
         await _channel.Writer.WriteAsync(entry, ct).ConfigureAwait(false);
     }
 

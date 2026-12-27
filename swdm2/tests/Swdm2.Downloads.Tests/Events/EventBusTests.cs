@@ -15,6 +15,20 @@ namespace Swdm2.Downloads.Tests.Events;
 [Trait("Category", "Downloads")]
 public sealed class EventBusTests
 {
+    [Fact]
+    public async Task Byte_Count_Reliability_Survives_Publication_And_Recovers_On_Actual_Completion()
+    {
+        await using var bus = new DownloadEventBus(1);
+        var id = NewId();
+        await bus.ReportProgressAsync(id, 0, null, DownloadState.Downloading, bytesReceivedKnown: false);
+        Assert.False(bus.GetLatest(id)!.BytesReceivedKnown);
+        await bus.ReportProgressAsync(id, 100, null, DownloadState.Downloading);
+        Assert.True(bus.GetLatest(id)!.BytesReceivedKnown);
+        Assert.Equal(100UL, bus.GetLatest(id)!.BytesReceived);
+        await bus.ReportProgressAsync(id, 100, 100, DownloadState.Completed);
+        Assert.True(bus.GetLatest(id)!.BytesReceivedKnown);
+        Assert.Equal(100UL, bus.GetLatest(id)!.TotalBytes);
+    }
     private static DownloadTaskId NewId() => new DownloadTaskId(Guid.NewGuid());
 
     // ---------- 节流 ----------
@@ -129,6 +143,66 @@ public sealed class EventBusTests
         await Task.Delay(30);
 
         Assert.NotEmpty(ok); // 第二订阅者仍收到（第一者抛异常被隔离）
+    }
+
+    [Fact]
+    public async Task Every_Real_State_Transition_Bypasses_Byte_Throttle_And_Is_Delivered_In_Order()
+    {
+        await using var bus = new DownloadEventBus(5000);
+        var delivered = new List<DownloadState?>();
+        using var subscription = bus.Subscribe(snapshot => { delivered.Add(snapshot.State); return Task.CompletedTask; });
+        var id = NewId();
+        var states = new[] { DownloadState.Queued, DownloadState.Preparing, DownloadState.Downloading,
+            DownloadState.Paused, DownloadState.Downloading, DownloadState.Cancelled };
+        foreach (var state in states) await bus.ReportProgressAsync(id, 0, 100, state);
+        Assert.Equal(states.Select(state => (DownloadState?)state), delivered);
+        Assert.Equal(DownloadState.Cancelled, bus.GetLatest(id)!.State);
+    }
+
+    [Fact]
+    public async Task Stopping_Clears_Pending_Byte_Snapshot_And_StateLess_Messages_Keep_Real_State()
+    {
+        await using var bus = new DownloadEventBus(30);
+        var delivered = new List<ProgressSnapshot>();
+        using var subscription = bus.Subscribe(snapshot => { lock (delivered) delivered.Add(snapshot); return Task.CompletedTask; });
+        var id = NewId();
+        await bus.ReportProgressAsync(id, 10, 100, DownloadState.Downloading);
+        await bus.ReportProgressAsync(id, 20, 100, DownloadState.Downloading); // pending byte sample
+        await bus.ReportProgressAsync(id, 20, 100, DownloadState.Paused);
+        await bus.ReportProgressAsync(id, 20, 100, message: "paused diagnostic");
+        Assert.Equal(DownloadState.Paused, bus.GetLatest(id)!.State);
+        await Task.Delay(100); // exercise the real pending flush timer
+        lock (delivered)
+        {
+            var stopIndex = delivered.FindIndex(snapshot => snapshot.State == DownloadState.Paused);
+            Assert.True(stopIndex >= 0);
+            Assert.All(delivered.Skip(stopIndex), snapshot => Assert.Equal(DownloadState.Paused, snapshot.State));
+            Assert.Equal(20UL, delivered[^1].BytesReceived);
+            Assert.Equal(0, delivered[^1].SpeedBytesPerSec);
+            Assert.Null(delivered[^1].Eta);
+        }
+    }
+
+    [Fact]
+    public async Task Async_Subscriber_Preserves_State_Order_And_Reentrant_Report_Does_Not_Deadlock()
+    {
+        await using var bus = new DownloadEventBus(5000);
+        var delivered = new List<DownloadState?>();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var id = NewId();
+        using var subscription = bus.Subscribe(async snapshot =>
+        {
+            if (snapshot.State == DownloadState.Queued) await release.Task;
+            delivered.Add(snapshot.State);
+            if (snapshot.State == DownloadState.Preparing)
+                await bus.ReportProgressAsync(id, 0, 100, DownloadState.Paused);
+        });
+        var first = bus.ReportProgressAsync(id, 0, 100, DownloadState.Queued);
+        await bus.ReportProgressAsync(id, 0, 100, DownloadState.Preparing);
+        Assert.Empty(delivered);
+        release.SetResult();
+        await first.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(new DownloadState?[] { DownloadState.Queued, DownloadState.Preparing, DownloadState.Paused }, delivered);
     }
 
     // ---------- 事件负载不可变 ----------

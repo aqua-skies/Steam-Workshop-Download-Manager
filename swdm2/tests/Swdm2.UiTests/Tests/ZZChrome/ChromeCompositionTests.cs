@@ -28,8 +28,6 @@ namespace Swdm2.UiTests.Tests.ZZChrome;
 /// </summary>
 public sealed class ChromeCompositionTests
 {
-    private const string MainWindowXamlRelative = @"src\Swdm2.App\MainWindow.xaml";
-
     public ChromeCompositionTests()
     {
         if (Application.Current is null)
@@ -51,9 +49,7 @@ public sealed class ChromeCompositionTests
     /// <summary>加载 MainWindow.xaml 为对象树（XamlReader.Parse，剥 x:Class）。</summary>
     private static FrameworkElement LoadMainWindow()
     {
-        var repoRoot = Path.GetFullPath(Path.Combine(
-            AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
-        var xamlPath = Path.Combine(repoRoot, MainWindowXamlRelative);
+        var xamlPath = Path.Combine(TestProjectPaths.AppSource, "MainWindow.xaml");
         Assert.True(File.Exists(xamlPath), $"MainWindow.xaml missing: {xamlPath}");
         var xaml = File.ReadAllText(xamlPath, System.Text.Encoding.UTF8);
         xaml = System.Text.RegularExpressions.Regex.Replace(
@@ -62,6 +58,11 @@ public sealed class ChromeCompositionTests
         // 命令绑定保留——chrome 钮命令语义由 Initialize/Loaded 通道断言）
         xaml = System.Text.RegularExpressions.Regex.Replace(
             xaml, @"\s+Click=""[^""]*""", string.Empty);
+        // Compiled application XAML resolves its own CLR namespace implicitly.
+        // This loose-XAML harness runs in the test assembly, so name that same
+        // application assembly explicitly; retain and instantiate the real host.
+        xaml = xaml.Replace("clr-namespace:Swdm2.App.Ui.Controls\"",
+            "clr-namespace:Swdm2.App.Ui.Controls;assembly=Swdm2.App\"", StringComparison.Ordinal);
         return (FrameworkElement)XamlReader.Parse(xaml);
     }
 
@@ -97,8 +98,8 @@ public sealed class ChromeCompositionTests
         Assert.NotNull(logo);
         Assert.Equal("Main_Window_Logo",
             logo!.GetValue(AutomationProperties.AutomationIdProperty));
-        Assert.Equal(28, logo.Width);
-        Assert.Equal(28, logo.Height);
+        Assert.Equal((double)element.FindResource("swdm-IconButtonSize"), logo.Width);
+        Assert.Equal(logo.Width, logo.Height);
         Assert.True(logo.GetValue(WindowChrome.IsHitTestVisibleInChromeProperty) is true);
 
         // 自绘关闭/最小化钮（t3 §3.2 保留表；fallback 路线下自绘成立）
@@ -106,50 +107,44 @@ public sealed class ChromeCompositionTests
         Assert.NotNull(close);
         Assert.Equal("Main_Window_Close",
             close!.GetValue(AutomationProperties.AutomationIdProperty));
-        Assert.Equal(28, close.Width);
-        Assert.Equal(28, close.Height);
+        Assert.Equal((double)element.FindResource("swdm-IconButtonSize"), close.Width);
+        Assert.Equal(close.Width, close.Height);
 
         var min = (Button)element.FindName("BtnMin");
         Assert.NotNull(min);
         Assert.Equal("Main_Window_Minimize",
             min!.GetValue(AutomationProperties.AutomationIdProperty));
-        Assert.Equal(44, min.Margin.Right);          // 关闭钮左 16px 间距（12+28）
+        Assert.True(min.Margin.Right >= close.Margin.Right + close.Width);
 
         // 页面宿主容器（t2 §2.5 PageHost)
-        Assert.NotNull(element.FindName("PageHost"));
+        Assert.IsType<Swdm2.App.Ui.Controls.TransitionPresenter>(element.FindName("PageHost"));
     }
 
     [WpfFact]
-    public void TitleBar_Skin_Gradient_Is_SelfDrawn_Accent_Token()
+    public void TitleBar_Uses_The_Shared_Translucent_Glass_Material()
     {
         var element = LoadMainWindow();
         var titleGrid = FindTitleGrid((DependencyObject)element);
         Assert.NotNull(titleGrid);
         Assert.Equal(48, titleGrid!.Height);
 
-        // 皮肤渐变=自绘 Linear(accent400 单端 → 透明），DynamicResource 求值（主题切换即时）
-        var brush = titleGrid.Background as LinearGradientBrush;
-        Assert.NotNull(brush);
-        var stops = brush!.GradientStops;
-        Assert.Equal(2, stops.Count);
-        Assert.Equal(0, stops[0].Offset);
-        var accent400 = (Color)element.TryFindResource("swdm-Accent400Color");
-        Assert.Equal(accent400, stops[0].Color);
+        Assert.Same(element.FindResource("swdm-GlassPanelBrush"), titleGrid.Background);
+        var brush = Assert.IsType<SolidColorBrush>(titleGrid.Background);
+        Assert.InRange(brush.Color.A, (byte)1, (byte)254);
     }
 
     [WpfFact]
     public void Chrome_Timing_Tokens_In_Common_Dictionary()
     {
-        // 验收口径"返回栈语义测试（110→30ms+stagger 25ms)"的令牌层断言
+        // User's console motion direction replaces the legacy mint timing.
         var app = Application.Current!;
-        Assert.Equal(TimeSpan.FromMilliseconds(110), (app.TryFindResource("swdm-MotionPageOut") as Duration?)?.TimeSpan);
-        Assert.Equal(TimeSpan.FromMilliseconds(30), (app.TryFindResource("swdm-MotionPageIn") as Duration?)?.TimeSpan);
-        Assert.Equal(TimeSpan.FromMilliseconds(25), (app.TryFindResource("swdm-MotionStaggerIn") as Duration?)?.TimeSpan);
-        Assert.Equal(TimeSpan.FromMilliseconds(15), (app.TryFindResource("swdm-MotionStaggerOut") as Duration?)?.TimeSpan);
-        Assert.Equal(TimeSpan.FromMilliseconds(100), (app.TryFindResource("swdm-MotionPageEnterFade") as Duration?)?.TimeSpan);
-        Assert.Equal(TimeSpan.FromMilliseconds(250), (app.TryFindResource("swdm-MotionPageShift1") as Duration?)?.TimeSpan);
-        Assert.Equal(TimeSpan.FromMilliseconds(350), (app.TryFindResource("swdm-MotionPageShift2") as Duration?)?.TimeSpan);
-        Assert.Equal(TimeSpan.FromMilliseconds(70), (app.TryFindResource("swdm-MotionPageExitElement") as Duration?)?.TimeSpan);
+        Assert.Equal(TimeSpan.FromMilliseconds(90), (app.TryFindResource("swdm-MotionPageOut") as Duration?)?.TimeSpan);
+        Assert.Equal(TimeSpan.FromMilliseconds(10), (app.TryFindResource("swdm-MotionPageIn") as Duration?)?.TimeSpan);
+        Assert.Equal(TimeSpan.FromMilliseconds(18), (app.TryFindResource("swdm-MotionStaggerIn") as Duration?)?.TimeSpan);
+        Assert.Equal(TimeSpan.Zero, (app.TryFindResource("swdm-MotionStaggerOut") as Duration?)?.TimeSpan);
+        Assert.Equal(TimeSpan.FromMilliseconds(180), (app.TryFindResource("swdm-MotionPageEnterFade") as Duration?)?.TimeSpan);
+        Assert.Equal(TimeSpan.FromMilliseconds(220), (app.TryFindResource("swdm-MotionPageShift2") as Duration?)?.TimeSpan);
+        Assert.Equal(TimeSpan.FromMilliseconds(90), (app.TryFindResource("swdm-MotionPageExitElement") as Duration?)?.TimeSpan);
     }
 
     private static Grid? FindTitleGrid(DependencyObject root)

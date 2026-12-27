@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Swdm2.App.Boot;
 using Swdm2.App.Ui.Pages;
 using Swdm2.Core.Domain;
 using Swdm2.Steam.Web;
@@ -26,7 +27,9 @@ namespace Swdm2.App.ViewModels;
 public sealed class GameSelectPageViewModel : ViewModelBase
 {
     private readonly IStoreSearchClient? _storeSearch;
-    private readonly Action<GameInfo>? _navigateToDetail;
+    // G-IA M-IA3（L-IA2-2 compat 收口）：navigateToDetail 死参数已删——确认链终点
+    // 直连 GameHubPage（M-IA2 改向后无人消费该参数，superseded 兼容期结束）。
+    private readonly Action<GameInfo>? _navigateToGameHub;
     private readonly System.Windows.Threading.DispatcherTimer _debounce;
     private CancellationTokenSource? _searchCts;
 
@@ -71,12 +74,15 @@ public sealed class GameSelectPageViewModel : ViewModelBase
 
     public ICommand ConfirmCommand { get; }
 
+    /// <param name="storeSearch">在线商店搜索（可选；网络熔断时本地别名兜底）。</param>
+    /// <param name="navigateToGameHub">确认→GameHubPage 注入式落点（测试记录器
+    /// 或 MainShellViewModel 注入；缺省=AppHost 直链，M-IA3 收口口径）。</param>
     public GameSelectPageViewModel(
         IStoreSearchClient? storeSearch = null,
-        Action<GameInfo>? navigateToDetail = null)
+        Action<GameInfo>? navigateToGameHub = null)
     {
         _storeSearch = storeSearch;
-        _navigateToDetail = navigateToDetail;
+        _navigateToGameHub = navigateToGameHub;
 
         _debounce = new System.Windows.Threading.DispatcherTimer
         {
@@ -110,6 +116,8 @@ public sealed class GameSelectPageViewModel : ViewModelBase
 
         // ②即时反馈：本地候选**立即**原地更新（不等在线结果）
         UpdateSuggestions(local);
+        if (local.Count > 0)
+            StatusHint = $"{local.Count} 条本地候选 · 正在补充在线结果…";
 
         if (_storeSearch is not null)
         {
@@ -184,7 +192,14 @@ public sealed class GameSelectPageViewModel : ViewModelBase
             return;  // 重复 Enter 同一游戏=幂等不重发（1.x 回车去重同族）
         _pendingEnterGame = game;
         StatusHint = $"已选择：{game.Name}（AppId {game.Id.Value}）";
-        _navigateToDetail?.Invoke(game);
+        NavigateToGameHub(game);
+    }
+
+    public void ReportBindingFailure(string message)
+    {
+        StatusHint = message;
+        // A failed persistence attempt must remain retryable even for the same game.
+        _pendingEnterGame = null;
     }
 
     /// <summary>列表点击选中项确认（ListBox 双击/单击按钮同入口）。</summary>
@@ -195,7 +210,26 @@ public sealed class GameSelectPageViewModel : ViewModelBase
             return;
         _pendingEnterGame = game;
         StatusHint = $"已选择：{game.Name}（AppId {game.Id.Value}）";
-        _navigateToDetail?.Invoke(game);
+        NavigateToGameHub(game);
+    }
+
+    /// <summary>
+    /// M-IA2 确认链改向（g_ia_plan §3 / R1 新链终点）：确认=进入 GameHubPage
+    /// （L1 游戏主页；Navigate(AppId, factory) 双栈重载=游戏区挂树，工坊分区方向）。
+    /// 注入式 navigateToGameHub 优先（测试记录器 / MainShellViewModel 注入落点）；
+    /// 缺省=AppHost 直链 GameHubPage（M-IA3 收口：navigateToDetail 死参数已删，
+    /// 确认链终点唯一=GameHubPage，不再有 ModDetail 兼容旁路）。
+    /// </summary>
+    private void NavigateToGameHub(GameInfo game)
+    {
+        if (_navigateToGameHub is not null)
+        {
+            _navigateToGameHub(game);
+            return;
+        }
+        AppHost.Navigation.Navigate<GameHubPage>(
+            game.Id,
+            () => new GameHubPage { GameId = game.Id, GameName = game.Name });
     }
 
     /// <summary>供页面 KeyDown 回车调用（不依赖命令焦点）。</summary>

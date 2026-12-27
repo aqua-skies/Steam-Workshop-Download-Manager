@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using Swdm2.Core.Caching;
 using Swdm2.Core.Results;
 using Swdm2.Steam.Resilience;
@@ -75,10 +75,13 @@ public sealed class StoreSearchWorkshopBrowseSourceTests
         return (source, throttler, breaker);
     }
 
-    [Fact]
-    public async Task Fetch_Maps_Id_Title_Preview_Authors_Null()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Fetch_Maps_Id_Title_Preview_Authors_Null(bool numericId)
     {
-        using var stub = new SteamWebApiClientTests.ScriptedStub((req, idx) => (HttpStatusCode.OK, PayloadJson));
+        var payload = numericId ? PayloadJson.Replace("\"id\": \"322330\"", "\"id\": 322330") : PayloadJson;
+        using var stub = new SteamWebApiClientTests.ScriptedStub((req, idx) => (HttpStatusCode.OK, payload));
         var (source, _, _) = Build(stub);
         var result = await source.FetchAsync(new WorkshopBrowseQuery(SearchText: "饥荒"));
         Assert.True(result.IsOk);
@@ -87,6 +90,9 @@ public sealed class StoreSearchWorkshopBrowseSourceTests
         Assert.Equal("Don't Starve Together", result.Value[0].Title);
         Assert.Equal("https://cdn.akamai.steamstatic.com/steam/apps/322330/capsule_184x69.jpg",
             result.Value[0].PreviewImageUrl);
+        Assert.Equal(WorkshopPreviewSource.StoreSearchTiny,result.Value[0].Preview.Source);
+        Assert.Equal(WorkshopPreviewVariant.Tiny,result.Value[0].Preview.Variant);
+        Assert.Null(result.Value[0].Preview.RequestedWidth); // Filename dimensions are not requested/decoded dimensions.
         // storesearch 载荷缺乏=诚实 null/空（不造假）
         Assert.Null(result.Value[0].Author);
         Assert.Empty(result.Value[0].Tags);

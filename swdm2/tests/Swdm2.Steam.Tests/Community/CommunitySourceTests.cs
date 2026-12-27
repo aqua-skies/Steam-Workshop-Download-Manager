@@ -70,12 +70,55 @@ public sealed class CommunitySourceTests
     {
         var html = LoadFixture(DetailResource);
         Assert.Equal("KFC - Chicken Bucket", CommunityHtmlParser.TryParseTitle(html));
-        Assert.Equal("fr3ddy45", CommunityHtmlParser.TryParseCreator(html));
+        Assert.Equal("Fr3ddy45", CommunityHtmlParser.TryParseCreator(html));
         Assert.Contains("images.steamusercontent.com/ugc/", CommunityHtmlParser.TryParsePreview(html) ?? "");
         Assert.Equal(4000, (int)CommunityHtmlParser.TryParseAppId(html)!);
+        Assert.False(CommunityHtmlParser.TryParseIsCollection(html, new PublishedFileId(3808352517), new AppId(4000)));
+        Assert.Null(CommunityHtmlParser.TryParseIsCollection(html, new PublishedFileId(1), new AppId(4000)));
+        Assert.Null(CommunityHtmlParser.TryParseIsCollection(html, new PublishedFileId(3808352517), new AppId(550)));
+    }
+
+    [Fact]
+    public void Collection_Classification_Requires_Page_Identity_And_Explicit_Type_Markers()
+    {
+        var id = new PublishedFileId(42);
+        var app = new AppId(4000);
+        const string identity = "<script>var publishedfileid = '42';</script>";
+        Assert.True(CommunityHtmlParser.TryParseIsCollection(identity + "<div class='collectionChildren'></div>", id, app));
+        Assert.Null(CommunityHtmlParser.TryParseIsCollection("<div class='collectionChildren'></div>", id, app));
+        Assert.Null(CommunityHtmlParser.TryParseIsCollection(identity, id, app));
+        Assert.Null(CommunityHtmlParser.TryParseIsCollection(identity + "<script>var publishedfileid = '99';</script><div class='collectionChildren'></div>", id, app));
+        Assert.Null(CommunityHtmlParser.TryParseIsCollection(identity + "<a id='SubscribeItemBtn' onclick=\"SubscribeItem('99','4000');\">Subscribe</a>", id, app));
     }
 
     // ── 可达门（S4）：不可达 → 0 请求 ──
+
+    [Fact]
+    public void Description_Preserves_Paragraphs_And_Excludes_Page_Metadata_And_Styles()
+    {
+        const string html = """
+            <div class="workshopItemTitle">Title</div>
+            <div id="highlightContent" class="workshopItemDescription extra">Intro<p>First &amp; second</p><div>Nested <b>text</b></div><p>Last<br>line</p><style>.x{color:red}</style><script>bad()</script><span aria-hidden="true">Hidden</span></div>
+            <div>Author and date outside description</div>
+            """;
+        Assert.Equal("Intro\nFirst & second\nNested text\nLast\nline", CommunityHtmlParser.TryParseDescription(html));
+        Assert.Null(CommunityHtmlParser.TryParseDescription("<div>No description</div>"));
+    }
+
+    [Fact]
+    public void Creator_Uses_Visible_Persona_Name_Instead_Of_Profile_Slug_Or_Status()
+    {
+        const string html = """
+            <a href="/id/unrelated">Unrelated</a>
+            <div class="creatorsBlock"><div class="friendBlock">
+              <a class="friendBlockLinkOverlay" href="https://steamcommunity.com/profiles/76561198000000000"></a>
+              <div class="friendBlockContent">Actual &amp; Name<br><span class="friendSmallText">Online</span></div>
+            </div></div>
+            """;
+        Assert.Equal("Actual & Name", CommunityHtmlParser.TryParseCreator(html));
+        Assert.Equal("Direct Name", CommunityHtmlParser.TryParseCreator("<div class='creatorsBlock'><a href='/id/slug'><b>Direct Name</b></a></div>"));
+        Assert.Null(CommunityHtmlParser.TryParseCreator("<a href='/id/unrelated'>Unrelated</a>"));
+    }
 
     [Fact]
     public async Task Browse_Unreachable_Yields_Network_Without_Any_Http_Call()

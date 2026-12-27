@@ -70,7 +70,7 @@ public sealed class RedactingTextFormatterTests
     [WpfFact]
     public void File_Pipeline_Output_Has_No_Plaintext()
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), "swdm2_d15_file_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+        var tempDir = TestScratch.NewDir("swdm2_d15_file_");
         Directory.CreateDirectory(tempDir);
         var logPath = Path.Combine(tempDir, "swdm2-test.log");
         try

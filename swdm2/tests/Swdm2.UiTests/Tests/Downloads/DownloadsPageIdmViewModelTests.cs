@@ -20,6 +20,24 @@ namespace Swdm2.UiTests.Tests.Downloads;
 /// </summary>
 public sealed class DownloadsPageIdmViewModelTests
 {
+    [WpfFact]
+    public void Unknown_Byte_Count_Is_Not_Zero_And_Completion_Restores_Actual_Size()
+    {
+        var row = MakeRow(GameGmod, "test", "Byte count");
+        var sample = new ProgressSnapshot(row.Id, DownloadState.Downloading, 0, null, 0, null,
+            (IReadOnlyList<int>?)null, null);
+        row.Apply(sample);
+        Assert.Equal("0 B", row.SizeText);
+        row.Apply(sample with { BytesReceivedKnown = false });
+        Assert.Equal("不可确认", row.SizeText);
+        row.Apply(sample with { BytesReceivedKnown = false, TotalBytes = 100, Eta = TimeSpan.FromSeconds(3) });
+        Assert.Equal("N/A", row.EtaText);
+        Assert.Null(row.ProgressFraction);
+        row.Apply(sample with { BytesReceived = 100 });
+        Assert.Equal("100 B", row.SizeText);
+        row.Apply(sample with { State = DownloadState.Completed, BytesReceived = 100, TotalBytes = 100 });
+        Assert.Equal("100 B / 100 B", row.SizeText);
+    }
     private static readonly AppId GameDontStarve = new(219740);
     private static readonly AppId GameGmod = new(4000);
 
@@ -49,6 +67,24 @@ public sealed class DownloadsPageIdmViewModelTests
 
     private static DownloadScheduler MakeScheduler()
         => new DownloadScheduler(new DownloadQueue(), (_, _) => Task.FromResult(true), 1);
+
+    [WpfFact]
+    public void Transfer_Percentage_Is_Factual_And_Does_Not_Imply_Task_Completion()
+    {
+        var row = MakeRow(GameGmod, @"C:\evidence", "real task");
+        row.Apply(new ProgressSnapshot(row.Id, DownloadState.Downloading, 30, 100, 0, null, (int?)null, null));
+        Assert.Equal(0.3, row.ProgressFraction);
+        Assert.Equal("30%", row.ProgressText);
+        row.Apply(new ProgressSnapshot(row.Id, DownloadState.Downloading, 100, 100, 0, null, (int?)null, null));
+        Assert.False(row.IsCompleted);
+        Assert.Contains("等待校验与发布", row.ProgressText);
+        row.Apply(new ProgressSnapshot(row.Id, DownloadState.Downloading, 100, null, 0, null, (int?)null, null));
+        Assert.Null(row.ProgressFraction);
+        Assert.Equal("总量未知", row.ProgressText);
+        row.Apply(new ProgressSnapshot(row.Id, DownloadState.Completed, 100, null, 0, null, (int?)null, null));
+        Assert.True(row.IsCompleted);
+        Assert.Equal("已完成", row.ProgressText);
+    }
 
     [WpfFact]
     public void Category_Tree_Groups_By_Game_Then_Directory()
@@ -225,6 +261,97 @@ public sealed class DownloadsPageIdmViewModelTests
 
         await ReportAndWait(bus, row.Id, 100, 100, DownloadState.Completed);
         Assert.False(vm.CancelSelectedCommand.CanExecute(null));
+    }
+
+    [WpfFact]
+    public async Task Completion_Updates_Inline_Without_Opening_Details_Until_Explicit_Click()
+    {
+        await using var bus = new DownloadEventBus(1);
+        var completed = new List<DownloadTaskRowViewModel>();
+        using var vm = new DownloadsPageViewModel(bus, completed.Add);
+        var row = MakeRow(GameGmod, @"C:\mods", "Completed addon");
+        vm.RegisterRow(row);
+        await ReportAndWait(bus, row.Id, 100, 100, DownloadState.Completed);
+        await ReportAndWait(bus, row.Id, 100, 100, DownloadState.Completed);
+        Assert.Empty(completed);
+        Assert.True(row.NotifiedComplete);
+        Assert.StartsWith("完成", row.StateText);
+        Assert.Equal(HintKind.Success, vm.NotificationKind);
+        Assert.True(vm.OpenCompletionCommand.CanExecute(row));
+        vm.OpenCompletionCommand.Execute(row);
+        Assert.Same(row, Assert.Single(completed));
+    }
+
+    [WpfFact]
+    public async Task Fast_Completion_Before_Registration_Remains_Visible_Without_Opening_Details()
+    {
+        await using var bus = new DownloadEventBus(1);
+        var completed = new List<DownloadTaskRowViewModel>();
+        using var vm = new DownloadsPageViewModel(bus, completed.Add);
+        var row = MakeRow(GameGmod, @"C:\mods", "Fast addon");
+        await bus.ReportProgressAsync(row.Id, 100, 100, DownloadState.Completed);
+        vm.RegisterRow(row);
+        vm.RegisterRow(row);
+        Assert.Empty(completed);
+        Assert.Single(vm.Rows);
+        Assert.True(row.NotifiedComplete);
+        Assert.True(vm.OpenCompletionCommand.CanExecute(row));
+        vm.OpenCompletionCommand.Execute(row);
+        Assert.Same(row, Assert.Single(completed));
+    }
+
+    [WpfFact]
+    public async Task Completion_Details_Require_A_Completed_Row_Owned_By_This_Page()
+    {
+        await using var bus = new DownloadEventBus(1);
+        var opened = new List<DownloadTaskRowViewModel>();
+        using var vm = new DownloadsPageViewModel(bus, opened.Add);
+        var row = MakeRow(GameGmod, @"C:\mods", "Addon");
+        vm.RegisterRow(row);
+        Assert.False(vm.OpenCompletionCommand.CanExecute(row));
+        vm.OpenCompletionCommand.Execute(row);
+        await ReportAndWait(bus, row.Id, 10, 100, DownloadState.Failed);
+        Assert.False(vm.OpenCompletionCommand.CanExecute(row));
+        vm.OpenCompletionCommand.Execute(row);
+        using var otherPage = new DownloadsPageViewModel(bus);
+        var foreign = MakeRow(GameGmod, @"C:\other", "Other addon");
+        otherPage.RegisterRow(foreign);
+        await ReportAndWait(bus, foreign.Id, 100, 100, DownloadState.Completed);
+        Assert.True(foreign.IsCompleted);
+        Assert.False(vm.OpenCompletionCommand.CanExecute(foreign));
+        vm.OpenCompletionCommand.Execute(foreign);
+        vm.OpenCompletionCommand.Execute(null);
+        Assert.Empty(opened);
+    }
+
+    [WpfFact]
+    public async Task Background_Progress_Does_Not_Synchronously_Wait_For_The_Ui_Thread()
+    {
+        _ = System.Windows.Application.Current ?? new System.Windows.Application();
+        await using var bus = new DownloadEventBus(1);
+        using var vm = new DownloadsPageViewModel(bus);
+        var row = MakeRow(GameGmod, @"C:\mods", "Background progress");
+        vm.RegisterRow(row);
+        using var returned = new ManualResetEventSlim();
+        Task? delivery = null;
+        Exception? error = null;
+        var worker = new Thread(() =>
+        {
+            try { delivery = bus.ReportProgressAsync(row.Id, 10, 100, DownloadState.Downloading); }
+            catch (Exception ex) { error = ex; }
+            finally { returned.Set(); }
+        }) { IsBackground = true };
+        worker.Start();
+        // A publisher may still hold a provider state lock. It must return its Task
+        // before this UI thread processes the queued update, avoiding lock inversion.
+        var returnedWithoutUiPump = returned.Wait(TimeSpan.FromMilliseconds(500));
+        await System.Windows.Threading.Dispatcher.Yield();
+        Assert.True(worker.Join(TimeSpan.FromSeconds(2)), "Progress publisher did not return after UI dispatch.");
+        Assert.Null(error);
+        Assert.NotNull(delivery);
+        await delivery!.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(returnedWithoutUiPump, "Background progress synchronously blocked on the UI dispatcher.");
+        Assert.StartsWith("下载中", row.StateText);
     }
 
     /// <summary>上报+等节流窗刷新（避免快照被 1ms 节流吃掉中间帧）。</summary>

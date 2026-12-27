@@ -6,6 +6,94 @@
              xmlns:pages="clr-namespace:Swdm2.App.Ui.Pages"
              mc:Ignorable="d"
              d:DesignHeight="520" d:DesignWidth="840">
+    <pages:PageBase.Resources>
+        <!-- Library-only templates prevent the system tab/list chrome from introducing white panes. -->
+        <Style x:Key="LibraryFocus" TargetType="Control">
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Control">
+                <Border BorderBrush="{DynamicResource swdm-StrokeFocusBrush}" BorderThickness="2" CornerRadius="6" Margin="2"/>
+            </ControlTemplate></Setter.Value></Setter>
+        </Style>
+        <Style TargetType="TabControl">
+            <Setter Property="Foreground" Value="{DynamicResource swdm-TextPrimaryBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource swdm-SurfaceCardBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource swdm-StrokeCardBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TabControl">
+                <Grid KeyboardNavigation.TabNavigation="Local">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <TabPanel IsItemsHost="True" Margin="0,0,0,10" KeyboardNavigation.TabIndex="1"/>
+                    <Border x:Name="LibraryTabPane" Grid.Row="1" Padding="14" CornerRadius="10"
+                        Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                        <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent"
+                            KeyboardNavigation.TabIndex="2" KeyboardNavigation.TabNavigation="Local"/>
+                    </Border>
+                </Grid>
+            </ControlTemplate></Setter.Value></Setter>
+        </Style>
+        <Style TargetType="TabItem">
+            <Setter Property="Foreground" Value="{DynamicResource swdm-TextSecondaryBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource swdm-SurfaceCardBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource swdm-StrokeCardBrush}"/>
+            <Setter Property="Padding" Value="18,9"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource LibraryFocus}"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TabItem">
+                <Border x:Name="LibraryTabHeader" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="1" CornerRadius="8" Padding="{TemplateBinding Padding}" Margin="0,0,8,0">
+                    <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="LibraryTabHeader" Property="Background" Value="{DynamicResource swdm-SurfaceCardHoverBrush}"/></Trigger>
+                    <Trigger Property="IsSelected" Value="True">
+                        <Setter Property="Foreground" Value="{DynamicResource swdm-TextPrimaryBrush}"/>
+                        <Setter TargetName="LibraryTabHeader" Property="Background" Value="{DynamicResource swdm-SurfaceSelectedBrush}"/>
+                        <Setter TargetName="LibraryTabHeader" Property="BorderBrush" Value="{DynamicResource swdm-StrokeHoverBrush}"/>
+                    </Trigger>
+                    <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="LibraryTabHeader" Property="BorderBrush" Value="{DynamicResource swdm-StrokeFocusBrush}"/></Trigger>
+                    <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate></Setter.Value></Setter>
+        </Style>
+        <Style x:Key="LibraryRowStyle" TargetType="ListBoxItem">
+            <Setter Property="Foreground" Value="{DynamicResource swdm-TextPrimaryBrush}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Padding" Value="8,6"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource LibraryFocus}"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+                <Border x:Name="LibraryRowChrome" CornerRadius="6" Margin="2" Padding="{TemplateBinding Padding}"
+                    Background="{TemplateBinding Background}" BorderThickness="1" BorderBrush="Transparent">
+                    <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="LibraryRowChrome" Property="Background" Value="{DynamicResource swdm-SurfaceCardHoverBrush}"/></Trigger>
+                    <Trigger Property="IsSelected" Value="True">
+                        <Setter TargetName="LibraryRowChrome" Property="Background" Value="{DynamicResource swdm-SurfaceSelectedBrush}"/>
+                        <Setter TargetName="LibraryRowChrome" Property="BorderBrush" Value="{DynamicResource swdm-StrokeHoverBrush}"/>
+                    </Trigger>
+                    <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="LibraryRowChrome" Property="BorderBrush" Value="{DynamicResource swdm-StrokeFocusBrush}"/></Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate></Setter.Value></Setter>
+        </Style>
+        <Style TargetType="ListBox">
+            <Setter Property="Foreground" Value="{DynamicResource swdm-TextPrimaryBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource swdm-SurfaceInputBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource swdm-StrokeCardBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="ItemContainerStyle" Value="{StaticResource LibraryRowStyle}"/>
+            <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+            <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBox">
+                <Border x:Name="LibraryListChrome" CornerRadius="8" Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="4">
+                    <ScrollViewer Background="Transparent" Focusable="False" CanContentScroll="True"
+                        HorizontalScrollBarVisibility="{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}"
+                        VerticalScrollBarVisibility="{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}">
+                        <ItemsPresenter/>
+                    </ScrollViewer>
+                </Border>
+            </ControlTemplate></Setter.Value></Setter>
+        </Style>
+    </pages:PageBase.Resources>
     <!--
       D5.12 库页（P0 旅程 5 载体；t51):
       - 已下载 mod 列表（标题/AppId/路径/大小）+按游戏分类
@@ -17,7 +105,8 @@
       AutomationId 契约 `<页面>_<语义>`（t3 §3.2)。
       颜色 DynamicResource swdm-*（t2 §1.4 不变量③)。
     -->
-    <DockPanel Margin="12">
+    <TabControl Margin="12">
+    <TabItem Header="已下载 Mod"><DockPanel>
         <Grid DockPanel.Dock="Top" Margin="0,0,0,10">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
@@ -37,12 +126,12 @@
                                Foreground="{DynamicResource swdm-TextOnAccentBrush}"/>
                 </Border>
             </StackPanel>
-            <Button Grid.Column="1" AutomationProperties.AutomationId="LibraryPage_CheckUpdatesButton"
+            <Button Style="{DynamicResource swdm-ButtonStyle}" Grid.Column="1" AutomationProperties.AutomationId="LibraryPage_CheckUpdatesButton"
                     Content="检查更新" Padding="12,4" Margin="6,0,0,0"
                     Command="{Binding CheckForUpdatesCommand}"
                     Foreground="{DynamicResource swdm-TextOnAccentBrush}"
                     Background="{DynamicResource swdm-Accent500Brush}"/>
-            <Button Grid.Column="2" AutomationProperties.AutomationId="LibraryPage_RefreshButton"
+            <Button Style="{DynamicResource swdm-ButtonStyle}" Grid.Column="2" AutomationProperties.AutomationId="LibraryPage_RefreshButton"
                     Content="刷新" Padding="12,4" Margin="6,0,0,0"
                     Command="{Binding RefreshCommand}"
                     Foreground="{DynamicResource swdm-TextOnAccentBrush}"
@@ -57,16 +146,16 @@
         <TextBlock DockPanel.Dock="Top" AutomationProperties.AutomationId="LibraryPage_UpdateHint"
                    Text="{Binding UpdateHint}" FontSize="12" Margin="0,0,0,8"
                    Visibility="{Binding HasUpdateHint, Converter={StaticResource swdm-BoolToVisibility}}"
-                   Foreground="{DynamicResource swdm-WarningBrush}"/>
+                   Foreground="{DynamicResource swdm-Warning500Brush}"/>
 
         <!-- t59 下载全部更新（询问手势；候选>0 才可用） -->
-        <Button DockPanel.Dock="Top" AutomationProperties.AutomationId="LibraryPage_EnqueueAllUpdatesButton"
+        <Button Style="{DynamicResource swdm-ButtonStyle}" DockPanel.Dock="Top" AutomationProperties.AutomationId="LibraryPage_EnqueueAllUpdatesButton"
                 Content="下载全部更新" Padding="12,4" Margin="0,0,0,10" HorizontalAlignment="Left"
                 Command="{Binding EnqueueAllUpdatesCommand}"
                 Foreground="{DynamicResource swdm-TextOnAccentBrush}"
                 Background="{DynamicResource swdm-Accent500Brush}"/>
 
-        <Button DockPanel.Dock="Top" AutomationProperties.AutomationId="LibraryPage_OpenDirectoryButton"
+        <Button Style="{DynamicResource swdm-ButtonStyle}" DockPanel.Dock="Top" AutomationProperties.AutomationId="LibraryPage_OpenDirectoryButton"
                 Content="打开目录" Padding="12,4" Margin="0,0,0,10" HorizontalAlignment="Left"
                 Command="{Binding OpenDirectoryCommand}"
                 Foreground="{DynamicResource swdm-TextOnAccentBrush}"
@@ -76,7 +165,7 @@
                  ItemsSource="{Binding Rows}"
                  SelectedItem="{Binding SelectedRow, Mode=TwoWay}">
             <ListBox.ItemContainerStyle>
-                <Style TargetType="ListBoxItem">
+                <Style TargetType="ListBoxItem" BasedOn="{StaticResource LibraryRowStyle}">
                     <Setter Property="AutomationProperties.AutomationId"
                             Value="LibraryPage_Item"/>
                     <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
@@ -88,10 +177,11 @@
                     <Grid Margin="0,3">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="46"/>
+                            <ColumnDefinition Width="150"/>
                             <ColumnDefinition Width="80"/>
                             <ColumnDefinition Width="100"/>
-                            <ColumnDefinition Width="200"/>
+                            <ColumnDefinition Width="160"/>
+                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock Grid.Column="0" AutomationProperties.AutomationId="LibraryPage_Item_TitleText"
                                    Text="{Binding Title}" VerticalAlignment="Center"
@@ -99,9 +189,8 @@
                                    Foreground="{DynamicResource swdm-TextPrimaryBrush}"/>
                         <!-- t59 行级更新标记（bool→可见性；内置转换器） -->
                         <TextBlock Grid.Column="1" AutomationProperties.AutomationId="LibraryPage_Item_UpdateMark"
-                                   Text="更新" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"
-                                   Visibility="{Binding HasUpdate, Converter={StaticResource swdm-BoolToVisibility}}"
-                                   Foreground="{DynamicResource swdm-Accent500Brush}"/>
+                                   Text="{Binding UpdateStatus}" ToolTip="{Binding UpdateStatus}" TextTrimming="CharacterEllipsis" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
                         <TextBlock Grid.Column="2" AutomationProperties.AutomationId="LibraryPage_Item_AppIdText"
                                    Text="{Binding AppIdText}" VerticalAlignment="Center"
                                    Foreground="{DynamicResource swdm-TextSecondaryBrush}"/>
@@ -112,9 +201,36 @@
                                    Text="{Binding RelativePath}" VerticalAlignment="Center"
                                    TextTrimming="CharacterEllipsis"
                                    Foreground="{DynamicResource swdm-TextTertiaryBrush}"/>
+                        <Button Grid.Column="5" Style="{DynamicResource swdm-ButtonStyle}" Content="更新" Padding="12,5" Margin="8,0,0,0"
+                         AutomationProperties.AutomationId="LibraryPage_Item_UpdateButton"
+                         Visibility="{Binding HasUpdate, Converter={StaticResource swdm-BoolToVisibility}}"
+                         Command="{Binding DataContext.EnqueueRowUpdateCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}"/>
                     </Grid>
                 </DataTemplate>
             </ListBox.ItemTemplate>
         </ListBox>
-    </DockPanel>
+    </DockPanel></TabItem>
+    <TabItem Header="新闻收藏" AutomationProperties.AutomationId="LibraryPage_NewsFavoritesTab">
+     <DockPanel DataContext="{Binding NewsFavorites}" Margin="10" TextElement.Foreground="{DynamicResource swdm-TextPrimaryBrush}">
+      <ComboBox DockPanel.Dock="Top" Style="{DynamicResource swdm-ComboStyle}" ItemsSource="{Binding Games}" SelectedItem="{Binding SelectedGame}" DisplayMemberPath="Name" Margin="0,0,0,10" AutomationProperties.AutomationId="LibraryPage_NewsGameFilter"/>
+      <TextBlock DockPanel.Dock="Top" Text="{Binding ErrorMessage}" TextWrapping="Wrap" Foreground="{DynamicResource swdm-Warning500Brush}"/>
+      <TextBlock DockPanel.Dock="Top" Text="暂无收藏新闻。可在游戏新闻中收藏文章。" TextWrapping="Wrap" Margin="0,8" Foreground="{DynamicResource swdm-TextSecondaryBrush}">
+       <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding Items.Count}" Value="0"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+      </TextBlock>
+      <ListBox ItemsSource="{Binding Items}" AutomationProperties.AutomationId="LibraryPage_NewsFavoritesList">
+       <ListBox.ItemTemplate><DataTemplate><StackPanel Margin="8">
+        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+        <TextBlock Text="{Binding GameName}"/><TextBlock Text="{Binding ReadText}"/>
+        <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" MaxWidth="700"/>
+        <WrapPanel>
+         <Button Style="{DynamicResource swdm-ButtonStyle}" Content="打开原文" Padding="8,4" Margin="0,6,8,0" Command="{Binding DataContext.OpenOriginalCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}" AutomationProperties.AutomationId="LibraryPage_NewsOpenOriginalButton"/>
+         <Button Style="{DynamicResource swdm-ButtonStyle}" Content="标为已读" Padding="8,4" Margin="0,6,8,0" Command="{Binding DataContext.ReadCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}" AutomationProperties.AutomationId="LibraryPage_NewsMarkReadButton"/>
+         <Button Style="{DynamicResource swdm-ButtonStyle}" Content="取消收藏" Padding="8,4" Margin="0,6,0,0" Command="{Binding DataContext.RemoveCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}" AutomationProperties.AutomationId="LibraryPage_NewsRemoveButton"/>
+        </WrapPanel>
+       </StackPanel></DataTemplate></ListBox.ItemTemplate>
+      </ListBox>
+     </DockPanel>
+    </TabItem>
+    </TabControl>
 </pages:PageBase>
+

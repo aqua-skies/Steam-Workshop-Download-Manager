@@ -27,10 +27,18 @@ public partial class SwdmCard : UserControl
             new PropertyMetadata(true, OnIsExpandedChanged));
 
     private double _expandedHeight = double.NaN;
+    private bool _hasCollapsedHeight;
+    private int _heightGeneration;
 
     public SwdmCard()
     {
         InitializeComponent();
+        Loaded += (_, _) => MotionPreferences.Changed += OnMotionPreferenceChanged;
+        Unloaded += (_, _) =>
+        {
+            MotionPreferences.Changed -= OnMotionPreferenceChanged;
+            SettleExpansion();
+        };
     }
 
     /// <summary>卡片标题（13px Bold）。</summary>
@@ -110,22 +118,78 @@ public partial class SwdmCard : UserControl
 
     private void OnExpandedChanged(bool expanded)
     {
-        if (double.IsNaN(_expandedHeight) && ActualHeight > 40)
-            _expandedHeight = ActualHeight;
-
-        // 折叠高 40（t2 §2.1 表 / Common.xaml swdm-CardCollapsedHeight）
-        var targetHeight = expanded
-            ? (double.IsNaN(_expandedHeight) ? ActualHeight : _expandedHeight)
-            : 40d;
-
-        if (targetHeight > 0)
+        // Preserve Auto (and explicit heights) rather than replacing it with a measured size.
+        if (!expanded && !_hasCollapsedHeight)
         {
-            AniHelper.StartDouble(this, HeightProperty,
-                targetHeight, MotionFast, EaseExtraStrong, "height");
+            _expandedHeight = (double)GetAnimationBaseValue(HeightProperty);
+            _hasCollapsedHeight = true;
         }
+        var current = double.IsFinite(Height) ? Height : ActualHeight;
+        var generation = ++_heightGeneration;
+        BeginAnimation(HeightProperty, null);
+        if (!IsLoaded || MotionPreferences.ReduceMotion)
+        {
+            SettleExpansion();
+            return;
+        }
+
+        var restoredHeight = _hasCollapsedHeight ? _expandedHeight : (double)GetAnimationBaseValue(HeightProperty);
+        var targetHeight = 40d;
+        if (expanded)
+        {
+            if (double.IsFinite(restoredHeight)) targetHeight = restoredHeight;
+            else
+            {
+                // Measure the content independently of the temporary collapsed card height.
+                RootGrid.Measure(new Size(ActualWidth > 0 ? ActualWidth : double.PositiveInfinity,
+                    double.PositiveInfinity));
+                targetHeight = RootGrid.DesiredSize.Height;
+            }
+        }
+        // Both endpoints are explicit: WPF must never interpolate from Auto/NaN.
+        current = double.IsFinite(current) ? Math.Max(0, current) : 0;
+        targetHeight = double.IsFinite(targetHeight) ? Math.Max(0, targetHeight) : current;
+        SetCurrentValue(HeightProperty, expanded ? restoredHeight : 40d);
+        var animation = new DoubleAnimation(current, targetHeight, MotionFast)
+        {
+            EasingFunction = EaseExtraStrong,
+            FillBehavior = FillBehavior.Stop
+        };
+        animation.Completed += (_, _) =>
+        {
+            if (generation != _heightGeneration) return;
+            BeginAnimation(HeightProperty, null);
+            // Removing the clock can re-evaluate the binding/base value; settle afterwards.
+            SetCurrentValue(HeightProperty, expanded ? restoredHeight : 40d);
+            if (expanded) _hasCollapsedHeight = false;
+        };
+        BeginAnimation(HeightProperty, animation, HandoffBehavior.SnapshotAndReplace);
         // 箭头旋转 180°(250ms QuinticEase)
         AniHelper.StartDouble(ArrowRotate, RotateTransform.AngleProperty,
             expanded ? 0 : 180, MotionSlow, EaseExtraStrong, "arrow-angle");
+    }
+
+    private void SettleExpansion()
+    {
+        ++_heightGeneration;
+        BeginAnimation(HeightProperty, null);
+        AniHelper.StopAll(ArrowRotate);
+        ArrowRotate.BeginAnimation(RotateTransform.AngleProperty, null);
+        ArrowRotate.Angle = IsExpanded ? 0 : 180;
+        SetCurrentValue(HeightProperty, IsExpanded
+            ? (_hasCollapsedHeight ? _expandedHeight : (double)GetAnimationBaseValue(HeightProperty))
+            : 40d);
+        if (IsExpanded) _hasCollapsedHeight = false;
+    }
+
+    private void OnMotionPreferenceChanged(object? sender, EventArgs e)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(() => { if (IsLoaded && MotionPreferences.ReduceMotion) SettleExpansion(); }));
+            return;
+        }
+        if (MotionPreferences.ReduceMotion) SettleExpansion();
     }
 
     private TimeSpan MotionColor => ((Duration)FindResource("swdm-MotionColor")).TimeSpan;

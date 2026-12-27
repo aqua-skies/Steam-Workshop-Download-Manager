@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using Swdm2.App.Games;
 using System.Globalization;
 using System.Threading;
@@ -9,6 +9,7 @@ using System.Windows.Input;
 using Swdm2.Core.Results;
 using Swdm2.Downloads.Providers;
 using Swdm2.Downloads.Queue;
+using Swdm2.App.Ui.Pages;
 
 namespace Swdm2.App.ViewModels;
 
@@ -19,7 +20,7 @@ namespace Swdm2.App.ViewModels;
 /// - 分页：PageSize=50/100/200/0（0=不分页全部交给虚拟化）；分页+虚拟化正交（分页省源、虚拟化省 DOM)
 /// - 千项流畅性：源 1000→单页最多 PageSize 或全部；ScrollRenderFrames 由页面代码层计（帧计数）
 /// </summary>
-public sealed class WorkshopBrowsePageViewModel : ViewModelBase
+public sealed class WorkshopBrowsePageViewModel : ViewModelBase, IInFlightCancellation
 {
     private IReadOnlyList<WorkshopBrowseItem> _source;
     private string? _errorMessage;
@@ -51,11 +52,18 @@ public sealed class WorkshopBrowsePageViewModel : ViewModelBase
         set { if (SetProperty(ref _authorFilter, value)) Rebuild(); }
     }
 
-    private BrowseSortKey _sortKey = BrowseSortKey.UpdatedAt;
+    private BrowseSortKey _sortKey = BrowseSortKey.Subscribers;
     public BrowseSortKey SortKey
     {
         get => _sortKey;
-        set { if (SetProperty(ref _sortKey, value)) Rebuild(); }
+        set
+        {
+            if (SetProperty(ref _sortKey, value))
+            {
+                RaisePropertyChanged(nameof(SortKeyAsIndex));
+                Rebuild();
+            }
+        }
     }
 
     private bool _sortDescending = true;
@@ -70,7 +78,14 @@ public sealed class WorkshopBrowsePageViewModel : ViewModelBase
     public int PageSize
     {
         get => _pageSize;
-        set { if (SetProperty(ref _pageSize, value)) Rebuild(); }
+        set
+        {
+            if (SetProperty(ref _pageSize, value))
+            {
+                RaisePropertyChanged(nameof(PageSizeAsIndex));
+                Rebuild();
+            }
+        }
     }
 
 
@@ -99,7 +114,7 @@ public sealed class WorkshopBrowsePageViewModel : ViewModelBase
     /// <summary>标签筛选桥（组合框=“全部”→null)。</summary>
     public string? SelectedTag
     {
-        get => TagFilter;
+        get => TagFilter ?? "全部";
         set
         {
             var v = value == "全部" ? null : value;
@@ -183,32 +198,134 @@ public sealed class WorkshopBrowsePageViewModel : ViewModelBase
         private set => SetProperty(ref _isLoading, value);
     }
 
+    // ---- G-IA M-IA3 §2.2/§2.4：分区缓存失效守卫 ----
+    private AppId? _sectionGameId;
+
+    // ---- G-IA M-IA4 §2.3：在途请求取消 ----
+    /// <summary>当前在途加载的 CTS（持有者=最近一次 LoadFromSourceAsync）。</summary>
+    private CancellationTokenSource? _loadCts;
+    private bool _reloadRequired;
+    private IWorkshopBrowseSource? _lastSource;
+    private string? _sectionGameName;
+
+    public ICommand RetryCommand { get; }
+
+    /// <summary>当前在途加载的游戏（同游戏二次加载=幂等不重发的比对源）。</summary>
+    private AppId? _loadGameId;
+
+    /// <summary>
+    /// 本分区参数化的 GameId（§2.4 NoSecondCurrentGame：GameId 只作参数传递，
+    /// VM 不自持"当前游戏"状态；此字段=缓存守卫比对持有值，非会话当前游戏）。
+    /// </summary>
+    public AppId? SectionGameId => _sectionGameId;
+
+    /// <summary>
+    /// G-IA §2.2 分区缓存失效守卫：分区 VM 进入时持有 GameId ≠ 会话 GameId
+    /// ⇒ 丢弃缓存重载（PCL2 切实例即刷新语义；DefaultGameService 隐式读取的旧
+    /// 缓存被显式 GameId 覆盖）。返回 true=缓存已失效需重载（调用方触发
+    /// LoadFromSourceAsync）；false=同游戏重入缓存有效（不重复请求，M-IA2
+    /// 「重复 Enter 同一游戏=幂等不重发」同族）。在途取消（§2.3）属 M-IA4；
+    /// 本方法只做持有比对+失效清理。
+    /// </summary>
+    public bool EnsureSectionGame(AppId gameId, string? gameName = null)
+    {
+        ArgumentNullException.ThrowIfNull(gameId);
+        var sameGame = _sectionGameId == gameId;
+        if (!sameGame || !string.IsNullOrWhiteSpace(gameName))
+            _sectionGameName = gameName;
+        _sectionGameId = gameId;
+        RefreshCurrentGameText();
+        // AppId=sealed record（值语义 ==）⇒ 持有比对安全
+        if (sameGame && !_reloadRequired)
+            return false;
+        _reloadRequired = false;
+        if (sameGame)
+            return true; // A failed refresh must not erase previously displayed results.
+        _lastSource = null;
+        // 丢弃缓存：集合/计数/错误态回空（Rebuild 由 LoadFromSourceAsync 重做）
+        PageItems.Clear();
+        _source = Array.Empty<WorkshopBrowseItem>();
+        SourceCount = 0;
+        FilteredCount = 0;
+        CurrentPage = 1;
+        TotalPages = 1;
+        TagOptions.Clear();
+        TagOptions.Add("全部");
+        ErrorMessage = null;
+        return true;
+    }
+
+    /// <summary>Retry the explicitly parameterized section without creating another current-game owner.</summary>
+    public Task RetryAsync()
+        => !IsLoading && _lastSource is { } source && _sectionGameId is { } gameId
+            ? LoadFromSourceAsync(source, gameId)
+            : Task.CompletedTask;
+
+    /// <summary>Cancel only the active request; completed content remains available when returning.</summary>
+    public void CancelInFlight()
+    {
+        if (_loadCts is not { } cts)
+            return;
+        _reloadRequired = true;
+        cts.Cancel();
+        IsLoading = false;
+    }
+
     /// <summary>
     /// D9.2:从真实工坊源加载条目（失败=ErrorMessage 中文原因+保留旧数据不静默）。
+    /// <para>G-IA M-IA4 §2.3 在途请求取消（g_ia_plan §2.3）：
+    /// 旧的 <c>if (IsLoading) return</c> 由 token 机制取代消除（不是保留再打补丁）——</para>
+    /// <list type="bullet">
+    /// <item>同游戏在途二次加载=幂等 return（Fetch 不重发，D9.2 语义保留，
+    /// GameSelect 同族防抖语义）。</item>
+    /// <item>切游戏进入=入口 Cancel 旧在途请求并新建 CTS（A 的迟到结果不写入
+    /// B 的 UI=过期结果不落 UI）。</item>
+    /// <item>await 后双守卫（token.IsCancellationRequested||_sectionGameId!=appId）
+    /// 丢弃迟到结果；finally 仅当前 token 持有者置 IsLoading=false。</item>
+    /// </list>
     /// </summary>
     public async Task LoadFromSourceAsync(
         IWorkshopBrowseSource source, AppId appId, CancellationToken ct = default)
     {
-        if (IsLoading) return;
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(appId);
+        // 同游戏在途二次加载=幂等 return（不重发）；签名不变
+        if (_loadCts is { } prior && !prior.IsCancellationRequested && _loadGameId == appId)
+            return;
+        // 切游戏：取消旧在途请求（A 的迟到结果不落 UI）
+        CancelInFlight();
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _loadCts = cts;
+        _loadGameId = appId;
+        _lastSource = source;
+        _reloadRequired = false;
+        var token = cts.Token;
+
         IsLoading = true;
         ErrorMessage = null;
+        // G-IA M-IA3 §2.2：加载即记录分区持有 GameId（EnsureSectionGame 比对源）
+        if (_sectionGameId != appId)
+            _sectionGameName = null;
+        _sectionGameId = appId;
+        RefreshCurrentGameText();
         try
         {
             var query = new WorkshopBrowseQuery(
                 SearchText: appId.Value.ToString(CultureInfo.InvariantCulture),
                 Tag: null, Author: null,
-                SortKey: WorkshopBrowseSortKey.UpdatedAt, SortDescending: true,
+                SortKey: (WorkshopBrowseSortKey)SortKey, SortDescending: SortDescending,
                 Page: 1, PageSize: 50);
-            var result = await source.FetchAsync(query, ct).ConfigureAwait(false);
+            // Preserve the WPF synchronization context before touching bound collections.
+            var result = await source.FetchAsync(query, token);
+            // await 后双守卫：被取消（新游戏加载已取代本请求）或分区游戏已变⇒丢弃迟到结果
+            if (token.IsCancellationRequested || _sectionGameId != appId)
+                return;
             if (result is { IsOk: true, Value: not null })
             {
                 var items = WorkshopBrowseItem.FromEntries(result.Value, appId);
                 _source = items;
                 SourceCount = items.Count;
-                TagOptions.Clear();
-                foreach (var t in new[] { "全部" }
-                             .Concat(items.SelectMany(i => i.Tags).Distinct().OrderBy(t => t)))
-                    TagOptions.Add(t);
+                UpdateTagOptions(items);
                 Rebuild();
                 if (items.Count == 0)
                     ErrorMessage = $"工坊条目为 0（appid {appId.Value} 可能无条目或页面结构变化）";
@@ -220,15 +337,48 @@ public sealed class WorkshopBrowsePageViewModel : ViewModelBase
         }
         catch (OperationCanceledException)
         {
-            ErrorMessage = "加载已取消";
+            // 被新加载取代（内部 token 取消）=静默不回写（新加载拥有 UI/加载态）；
+            // 外部取消=保留"加载已取消"文案（D9.2 语义保留）
+            if (ct.IsCancellationRequested && ReferenceEquals(_loadCts, cts))
+                ErrorMessage = "加载已取消";
         }
         catch (Exception ex)
         {
-            ErrorMessage = $"加载失败：{ex.GetType().Name}（{ex.Message}）";
+            if (!token.IsCancellationRequested && ReferenceEquals(_loadCts, cts)
+                && _sectionGameId == appId)
+                ErrorMessage = $"加载失败：{ex.GetType().Name}（{ex.Message}）";
         }
         finally
         {
-            IsLoading = false;
+            // 仅当前 token 持有者置 IsLoading=false（被取代的旧加载不回写加载态）
+            if (ReferenceEquals(_loadCts, cts))
+            {
+                IsLoading = false;
+                _reloadRequired |= token.IsCancellationRequested || HasError;
+                _loadCts = null;
+                _loadGameId = null;
+            }
+            cts.Dispose();
+        }
+    }
+
+    private void UpdateTagOptions(IReadOnlyList<WorkshopBrowseItem> items)
+    {
+        var options = new[] { "全部" }.Concat(items.SelectMany(item => item.Tags)
+            .Where(tag => tag != "全部").Distinct().OrderBy(tag => tag)).ToArray();
+        var available = new HashSet<string>(options, StringComparer.Ordinal);
+        // Select the surviving fallback before removing a selected obsolete tag.
+        // Doing this inside CollectionChanged lets ComboBox retain a stale empty display.
+        if (TagFilter is not null && !available.Contains(TagFilter)) TagFilter = null;
+        // Retain surviving items (especially the selected "全部") so WPF does not lose
+        // its SelectionBoxItem while a two-way binding re-enters a collection reset.
+        for (var i = TagOptions.Count - 1; i >= 0; i--)
+            if (!available.Contains(TagOptions[i])) TagOptions.RemoveAt(i);
+        for (var i = 0; i < options.Length; i++)
+        {
+            var existing = TagOptions.IndexOf(options[i]);
+            if (existing < 0) TagOptions.Insert(i, options[i]);
+            else if (existing != i) TagOptions.Move(existing, i);
         }
     }
 
@@ -250,7 +400,7 @@ public sealed class WorkshopBrowsePageViewModel : ViewModelBase
     private readonly DefaultGameService? _defaultGame;
     private string _currentGameText = "当前游戏：未绑定";
 
-    /// <summary>顶栏当前游戏文本（绑定 DefaultGameService 即时响应）。</summary>
+    /// <summary>Current parameterized section label; default binding is only a pre-navigation fallback.</summary>
     public string CurrentGameText
     {
         get => _currentGameText;
@@ -304,10 +454,12 @@ public sealed class WorkshopBrowsePageViewModel : ViewModelBase
             SearchText = string.Empty;
             TagFilter = null;
             AuthorFilter = string.Empty;
-            SortKey = BrowseSortKey.UpdatedAt;
+            SortKey = BrowseSortKey.Subscribers;
             SortDescending = true;
             PageSize = 100;
         });
+        RetryCommand = new RelayCommand(async () => await RetryAsync(),
+            () => !IsLoading && _lastSource is not null && _sectionGameId is not null);
 
         // D5.20b
         _openDetail = openDetail;
@@ -321,8 +473,8 @@ public sealed class WorkshopBrowsePageViewModel : ViewModelBase
             param => OpenDetail((WorkshopBrowseItem)param!),
             _ => _openDetail is not null);
         DownloadItemCommand = new RelayCommand(
-            async param => await DownloadItemAsync((WorkshopBrowseItem)param!).ConfigureAwait(false),
-            _ => _downloadTaskFactory is not null && _queue is not null);
+            async param => await DownloadItemAsync(param as WorkshopBrowseItem),
+            param => CanDownloadItem(param as WorkshopBrowseItem));
 
         // D9.1(t67):当前游戏快切+样本标注
         _defaultGame = defaultGame;
@@ -348,7 +500,9 @@ public sealed class WorkshopBrowsePageViewModel : ViewModelBase
 
     private void RefreshCurrentGameText()
     {
-        CurrentGameText = _defaultGame?.Current is { } g
+        CurrentGameText = _sectionGameId is { } id
+            ? $"当前游戏：{(!string.IsNullOrWhiteSpace(_sectionGameName) ? _sectionGameName : GameAliasTable.KnownGames.FirstOrDefault(g => g.Id == id)?.Name ?? $"AppId {id.Value}")}"
+            : _defaultGame?.Current is { } g
             ? $"当前游戏：{g.Title}"
             : "当前游戏：未绑定";
     }
@@ -361,18 +515,37 @@ public sealed class WorkshopBrowsePageViewModel : ViewModelBase
     /// D5.20b:条目下载入队（同详情页 DownloadAsync 模式：入队+行注册+跳下载页）。
     /// **1.x 学费：真实队列契约不变；条目来源样本 AppId=4000（演示默认游戏）。
     /// </summary>
-    private async Task DownloadItemAsync(WorkshopBrowseItem item)
-    {
-        var task = _downloadTaskFactory!(item);
-        await _queue!.EnqueueAsync(task).ConfigureAwait(false);
+    private bool CanDownloadItem(WorkshopBrowseItem? item)
+        => !IsSampleData && _downloadTaskFactory is not null && _queue is not null
+           && item is { Id: > 0, AppId: not null }
+           && _source.Any(candidate => candidate.Id == item.Id && candidate.AppId == item.AppId);
 
-        // 行注册（UI 线程：ObservableCollection.Add;与详情页 DownloadAsync 同模式）
-        if (_downloads is not null && _provider is not null && _scheduler is not null)
+    public async Task DownloadItemAsync(WorkshopBrowseItem? item)
+    {
+        if (!CanDownloadItem(item))
         {
-            var row = new DownloadTaskRowViewModel(task, _provider, _scheduler);
-            System.Windows.Application.Current?.Dispatcher.Invoke(() => _downloads.RegisterRow(row));
+            ErrorMessage = "无法下载：请选择已加载且包含物品 ID、所属游戏 AppId 的真实工坊条目。";
+            return;
         }
-        _navigateToDownloads?.Invoke();
+        try
+        {
+            var task = _downloadTaskFactory!(item!);
+            if (task.Item.Id.Value != (ulong)item!.Id || task.AppId != item.AppId || task.Item.AppId != item.AppId)
+                throw new InvalidOperationException("下载任务与所选工坊物品或所属游戏不一致。");
+            await _queue!.EnqueueAsync(task);
+            if (_downloads is not null && _provider is not null && _scheduler is not null)
+                _downloads.RegisterRow(new DownloadTaskRowViewModel(task, _provider, _scheduler));
+            ErrorMessage = null;
+            _navigateToDownloads?.Invoke();
+        }
+        catch (OperationCanceledException)
+        {
+            ErrorMessage = "加入下载队列已取消。";
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"无法加入下载队列：{ex.GetType().Name}（{ex.Message}）";
+        }
     }
 
     private void GoPage(int delta)
@@ -420,6 +593,9 @@ public sealed class WorkshopBrowsePageViewModel : ViewModelBase
 
         PageItems.Clear();
         foreach (var item in page) PageItems.Add(item);
+        RaisePropertyChanged(nameof(ItemCountText));
+        RaisePropertyChanged(nameof(PageLabelText));
+        RaisePropertyChanged(nameof(SelectedTag));
     }
 
     /// <summary>筛选谓词等价检查（测试用：确认不重建则不变）。</summary>
