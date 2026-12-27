@@ -1,11 +1,11 @@
 # SWDM 1.4.2「建议纳入池」实现预研（impl research）
 
 日期 2026-09-30 · 职责：方案预研（细化技术方案与工作量，**不写代码**）。
-输入：docs/plan_1.4.2_draft.md（建议纳入 10 项）、docs/core_audit_1.4.2.md、docs/ux_audit_1.4.2.md、
-docs/competitor_research_1.4.2.md，以及**已落地的竞品源码精读 docs/research/sefrawe_backup_verify.md**
+输入：legacy/docs/plan_1.4.2_draft.md（建议纳入 10 项）、legacy/docs/core_audit_1.4.2.md、legacy/docs/ux_audit_1.4.2.md、
+legacy/docs/competitor_research_1.4.2.md，以及**已落地的竞品源码精读 legacy/docs/research/sefrawe_backup_verify.md**
 （该文件正是 plan 草案议程 C 要求的「S1/S2 实现前派源码精读 subagent」产物，robocopy 参数细节与
 acf 解析字段细节已备齐，本预研直接引用，不重复调研）。
-约束达成：全程只读分析 swdm/ 与 tests/，未修改任何代码；仅新增本文件（docs/research/ 下）。
+约束达成：全程只读分析 legacy/swdm/ 与 legacy/tests/，未修改任何代码；仅新增本文件（legacy/docs/research/ 下）。
 
 工作量单位：人时（1 人日 = 8 人时）。行号均经逐行核实（基于当前 1.4.1 代码树）。
 
